@@ -24,7 +24,7 @@ target_include_directories(pt_metal PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJ
 target_compile_definitions(pt_metal PUBLIC PT_CONFIG="$<CONFIG>")
 target_link_libraries(pt_metal PUBLIC pt_core "-framework Foundation" "-framework Metal")
 add_dependencies(pt_metal pt_version pt_metallib)
-add_executable(pt_metal_cli cli.mm geometry_checks.mm film_checks.mm transport_checks.mm)
+add_executable(pt_metal_cli cli.mm metal_profile.mm geometry_checks.mm film_checks.mm transport_checks.mm)
 target_link_libraries(pt_metal_cli PRIVATE pt_metal)
 install(TARGETS pt_metal_cli RUNTIME DESTINATION bin)
 if(PT_METAL_VIEWER)

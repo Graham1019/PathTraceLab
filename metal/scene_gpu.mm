@@ -69,6 +69,7 @@ PtF4 rounded_corner(Vec3 v, bool high) {
 
 void pack_tree(const Scene& source, PackedScene& out, Accel tree_mode) {
     const Intersector tree(source.primitives, tree_mode);
+    out.bvh_build_ms = tree.buildMilliseconds();
     const auto nodes = tree.nodes();
     const auto indices = tree.indices();
     out.indices.assign(indices.begin(), indices.end());

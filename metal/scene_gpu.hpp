@@ -7,6 +7,7 @@ namespace pt::metal {
 
 struct PackedScene {
     PtSceneInfo info{};
+    double bvh_build_ms{}; // Host-only measurement, never uploaded.
     std::vector<PtPrimitive> primitives;
     std::vector<PtNode> nodes;
     std::vector<std::uint32_t> indices;

@@ -269,7 +269,8 @@ void verify_final(Viewer &v, MTKView *view, Work &work) {
     }
     save_bytes([image representationUsingType:NSBitmapImageFileTypePNG properties:@{}],v.evidence,@"mt2-cornell.png");
     const double presented=work.presented->time.load();
-    NSDictionary *composited = presented>0 ? @{} :
+    const BOOL capture_window = [NSProcessInfo.processInfo.environment[@"PT_CAPTURE_OWN_WINDOW"] isEqualToString:@"1"];
+    NSDictionary *composited = presented>0 && !capture_window ? @{} :
         verify_composited_window(view,v.evidence,work.pixels,work.stride,w,h);
     NSDictionary *report=@{@"source_sha":@PT_SHA,@"configuration":@PT_CONFIG,@"backend":@"metal",
         @"device":v.context.device.name,@"scene":@"cornell",@"integrator":@"bsdf",@"seed":@(v.settings.seed),

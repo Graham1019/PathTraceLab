@@ -16,3 +16,5 @@ python3 scripts/with_lab_lock.py gpu -- bin/pt_metal_viewer --progressive-test a
 ```
 
 普通运行加 `--diagnostics` 可查看提交与完成记录。生命周期测试通过真实 AppKit 控件及本窗口的 NSEvent 操作，不注入系统全局事件。它故意延后处理一次已结束的 GPU command buffer，并在此期间连续换场景和相机。检查最新请求发布、过期完成丢弃、粗糙度与曝光行为、采样中保存、最小化、尺寸变化和有在途工作时退出。结果保存在 `mt4-lifecycle.json`，事件保存在 `metal-events.jsonl`。`--progressive-test` 另行检查真实 drawable 与 CPU 显示变换，并取得本窗口的显示证据。用户本人操作另见 [人工验收](metal-acceptance.md)。
+
+源码 `95bc269442b0752881bebd56ac61f912c5753b41` 的正式离线安装树在本机仓库外运行。15 次 trace 提交全部退休，3 次旧提交丢弃；峰值 8,629,536 字节 GPU Film。退出后在途命令、存活 Film 均为 0。真实滚轮事件的 scrollingDeltaY 为 24，独立 PFM 解码测得 HDR 峰值 18.31477，PNG 最大通道误差为 0。[生命周期事件](evidence/metal/mt4/lifecycle.json) · [离线编译](https://github.com/Graham1019/PathTraceLab/actions/runs/46704421688)

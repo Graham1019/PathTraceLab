@@ -51,7 +51,29 @@ id<MTLBlitCommandEncoder> blit_encoder(id<MTLCommandBuffer> command, NSString* l
     encoder.label = label;
     return encoder;
 }
+MTLSize trace_group(id<MTLComputePipelineState> pipeline) {
+    const NSUInteger x = std::min<NSUInteger>(16, pipeline.threadExecutionWidth);
+    return MTLSizeMake(x,std::min<NSUInteger>(8,pipeline.maxTotalThreadsPerThreadgroup / x),1);
+}
+
+MTLSize trace_grid(int w, int h, MTLSize group) {
+    return MTLSizeMake((w+group.width-1)/group.width,(h+group.height-1)/group.height,1);
+}
 } // namespace
+
+NSDictionary* PathFilm::capture_state() const {
+    auto buffers = [NSMutableArray array];
+    id<MTLBuffer> bound[] = {scene_.info,scene_.primitives,scene_.nodes,scene_.indices,scene_.materials,
+                              scene_.lights,sums_,counts_,nil,errors_};
+    for (NSUInteger slot=0;slot<10;++slot) {
+        if (slot==8) [buffers addObject:@{@"slot":@8,@"label":@"inline trace parameters",@"bytes":@(3*sizeof(PtU4))}];
+        else [buffers addObject:@{@"slot":@(slot),@"label":bound[slot].label ?: @"",@"bytes":@(bound[slot].length)}];
+    }
+    auto group=trace_group(trace_);
+    auto grid=trace_grid(width(),height(),group);
+    return @{@"bindings":buffers,@"primitive_count":@(scene_.layout.counts.x),@"node_count":@(scene_.layout.counts.y),
+             @"threads_per_group":@[@(group.width),@(group.height),@1],@"threadgroups":@[@(grid.width),@(grid.height),@1]};
+}
 
 PathFilm::PathFilm(const Context& context, const Scene& scene, const RenderSettings& settings, std::uint64_t generation)
     : context_(context), settings_(settings), generation_(generation) {
@@ -64,6 +86,7 @@ PathFilm::PathFilm(const Context& context, const Scene& scene, const RenderSetti
     start = Clock::now();
     const auto packed = pack_scene(scene, settings.accel == Accel::Equal ? Accel::Equal : Accel::Sah);
     setup_.pack_bvh_ms = milliseconds(start);
+    setup_.bvh_build_ms = packed.bvh_build_ms;
     start = Clock::now();
     scene_ = upload_scene(context_, packed);
     setup_.upload_ms = milliseconds(start);
@@ -112,10 +135,8 @@ void PathFilm::encode_trace(id<MTLCommandBuffer> command, U32 first_sample, U32 
     }};
     [encoder setBytes:params.data() length:sizeof(params) atIndex:8];
     [encoder setBuffer:errors_ offset:0 atIndex:9];
-    const NSUInteger gx = std::min<NSUInteger>(16, trace_.threadExecutionWidth);
-    const NSUInteger gy = std::min<NSUInteger>(8, trace_.maxTotalThreadsPerThreadgroup / gx);
-    [encoder dispatchThreadgroups:MTLSizeMake((width() + gx - 1) / gx, (height() + gy - 1) / gy, 1)
-            threadsPerThreadgroup:MTLSizeMake(gx, gy, 1)];
+    const auto group = trace_group(trace_);
+    [encoder dispatchThreadgroups:trace_grid(width(),height(),group) threadsPerThreadgroup:group];
     [encoder endEncoding];
     submitted_ = first_sample + batch;
     last_trace_ = command;

@@ -6,13 +6,13 @@
 namespace pt::metal {
 
 struct FilmSetupTiming {
-    double pipeline_ms{}, pack_bvh_ms{}, upload_ms{}, allocation_ms{}, clear_wall_ms{};
+    double pipeline_ms{}, pack_bvh_ms{}, bvh_build_ms{}, upload_ms{}, allocation_ms{}, clear_wall_ms{};
 };
 struct TraceTiming {
     double cpu_encode_ms{}, cpu_submit_ms{}, gpu_trace_ms{-1}, wall_ms{};
 };
 struct PathSnapshot {
-    Film film;
+    Film film; // Resolved CPU output: one linear mean per pixel; spp is the GPU sample count.
     std::uint64_t generation;
     std::uint32_t spp;
     std::array<std::uint32_t, 4> errors;
@@ -38,6 +38,7 @@ public:
     // Returned per-command status becomes CPU-readable after command completion.
     id<MTLBuffer> encode_error_status(id<MTLCommandBuffer>) const;
     PathSnapshot snapshot(bool keep_raw = false);
+    NSDictionary* capture_state() const;
 
     std::uint32_t submitted_spp() const { return submitted_; }
     std::uint64_t generation() const { return generation_; }

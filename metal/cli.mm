@@ -1,4 +1,5 @@
 #include "probe.hpp"
+#include "metal_profile.hpp"
 #include "geometry_checks.hpp"
 #include "film_checks.hpp"
 #include "transport_checks.hpp"
@@ -39,6 +40,16 @@ void device_info(NSMutableDictionary* fields, id<MTLDevice> device) {
     fields[@"supports_raytracing"] = @(device.supportsRaytracing);
     fields[@"max_buffer_length"] = @(device.maxBufferLength);
     fields[@"os"] = NSProcessInfo.processInfo.operatingSystemVersionString;
+    NSProcessInfo *info = NSProcessInfo.processInfo;
+    switch (info.thermalState) {
+        case NSProcessInfoThermalStateNominal: fields[@"thermal_state"]=@"nominal"; break;
+        case NSProcessInfoThermalStateFair: fields[@"thermal_state"]=@"fair"; break;
+        case NSProcessInfoThermalStateSerious: fields[@"thermal_state"]=@"serious"; break;
+        case NSProcessInfoThermalStateCritical: fields[@"thermal_state"]=@"critical"; break;
+        default: fields[@"thermal_state"]=@"unknown";
+    }
+    fields[@"physical_memory_bytes"]=@(info.physicalMemory);
+    fields[@"logical_processors"]=@(info.activeProcessorCount);
 }
 
 NSArray* numbers(const pt::metal::ProbeWords& words) {
@@ -63,7 +74,8 @@ int cli(int argc, char** argv) {
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     const auto ms = [](auto a, auto b) { return std::chrono::duration<double,std::milli>(b-a).count(); };
-    std::string operation, development_shader;
+    std::string operation, development_shader, capture_path;
+    bool display_probe = false;
     pt::CliOptions options;
     uint32_t batch = 4;
     bool render_options = false, timings = false;
@@ -72,7 +84,7 @@ int cli(int argc, char** argv) {
         if (arg == "--help") {
             std::puts("pt_metal_cli [--headless] --scene NAME --width W --height H --spp N --seed N "
                       "--integrator bsdf|nee|mis|albedo|normal|depth --accel brute|equal|sah --max-depth N --output image.png "
-                      "[--batch 1..16] [--timings]\n"
+                      "[--batch 1..16] [--timings] [--profile-display 0|1] [--capture NEW.gputrace]\n"
                       "Device tests: --probe | --geometry-check | --film-check | --transport-check [--development-shader PATH]");
             return 0;
         }
@@ -90,7 +102,9 @@ int cli(int argc, char** argv) {
                 development_shader = value;
             } else {
                 render_options = true;
-                if (arg == "--batch") batch = pt::cli_integer<uint32_t>(value,1,16);
+                if (arg == "--capture") capture_path = value;
+                else if (arg == "--profile-display") display_probe = pt::cli_integer<int>(value,0,1) != 0;
+                else if (arg == "--batch") batch = pt::cli_integer<uint32_t>(value,1,16);
                 else pt::render_option(options, arg, value);
             }
         }
@@ -111,6 +125,12 @@ int cli(int argc, char** argv) {
             scene = pt::makeScene(settings.scene,settings.galleryRoughness);
             scene.camera = pt::orbitCamera(scene.camera,settings);
         }
+        if (!capture_path.empty()) {
+            auto fields = identity();
+            [fields addEntriesFromDictionary:pt::metal::capture_frame(context,scene,settings,capture_path)];
+            print_json(fields);
+            return 0;
+        }
         pt::metal::PathFilm film(context, scene, settings, 1);
         NSMutableArray* passes = timings ? [NSMutableArray array] : nil;
         const auto trace_start = Clock::now();
@@ -121,7 +141,7 @@ int cli(int argc, char** argv) {
                 const auto result = film.run_batch(count);
                 if (timings) [passes addObject:@{@"first_sample":@(first), @"batch":@(count),
                     @"cpu_encode_ms":@(result.cpu_encode_ms), @"cpu_submit_ms":@(result.cpu_submit_ms), @"gpu_trace_cb_ms":@(result.gpu_trace_ms),
-                    @"submit_to_complete_wall_ms":@(result.wall_ms)}];
+                    @"trace_cb_encode_submit_wait_wall_ms":@(result.wall_ms)}];
             }
             if (settings.timeMs && ms(trace_start,Clock::now()) >= settings.timeMs) break;
         }
@@ -130,6 +150,9 @@ int cli(int argc, char** argv) {
         auto fields = pt::metal::film_metadata(context,settings,frame,options.exposure);
         const auto setup = film.setup();
         fields[@"pack_bvh_ms"] = @(setup.pack_bvh_ms);
+        fields[@"cpu_bvh_ms"] = @(setup.bvh_build_ms);
+        fields[@"cpu_pack_ms"] = @(setup.pack_bvh_ms - setup.bvh_build_ms);
+        if (display_probe) [fields addEntriesFromDictionary:pt::metal::profile_display(context,film,options.exposure)];
         fields[@"upload_ms"] = @(setup.upload_ms);
         fields[@"pipeline_ms"] = @(setup.pipeline_ms);
         fields[@"allocation_ms"] = @(setup.allocation_ms);
