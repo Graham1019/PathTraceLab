@@ -1,5 +1,6 @@
 #include "pt/film.hpp"
 #include "pt_version.hpp"
+#include "pt/transport.hpp"
 #include <charconv>
 #include <iostream>
 #include <sstream>
@@ -8,7 +9,8 @@ namespace {
 struct Options {
     int width=160,height=120,spp=8,threads=1,depth=6;
     std::uint64_t seed=1;
-    std::string scene="pattern";
+    std::string scene="cornell";
+    pt::Integrator integrator=pt::Integrator::Bsdf;
     std::filesystem::path output="render.png";
 };
 template<class T> T integer(std::string_view s,T lo,T hi) {
@@ -18,8 +20,8 @@ template<class T> T integer(std::string_view s,T lo,T hi) {
     return v;
 }
 void help() {
-    std::cout<<"pt_cli [--headless] --scene pattern --width W --height H --spp N --seed N\n"
-               "       --threads N --max-depth N --output name.png|name.pfm\n"
+    std::cout<<"pt_cli [--headless] --scene pattern|cornell --width W --height H --spp N --seed N\n"
+               "       --integrator bsdf|normal|albedo|depth --threads N --max-depth N --output name.png|name.pfm\n"
                "Writes sibling PNG, linear PFM and JSON files. Use --version for build identity.\n";
 }
 }
@@ -39,15 +41,34 @@ int main(int argc,char** argv) try {
         else if(key=="--max-depth") o.depth=integer(v,0,256);
         else if(key=="--seed") o.seed=integer<std::uint64_t>(v,0,UINT64_MAX);
         else if(key=="--scene") o.scene=v;
+        else if(key=="--integrator") {
+            if(v=="bsdf") o.integrator=pt::Integrator::Bsdf;
+            else if(v=="albedo") o.integrator=pt::Integrator::Albedo;
+            else if(v=="normal") o.integrator=pt::Integrator::Normal;
+            else if(v=="depth") o.integrator=pt::Integrator::Depth;
+            else throw std::invalid_argument("unknown integrator");
+        }
         else if(key=="--output") o.output=std::filesystem::u8path(v);
         else throw std::invalid_argument("unknown option: "+std::string(key));
     }
     pt::Film::checkedSize(o.width,o.height);
     pt::validateOutput(o.output);
-    if(o.scene!="pattern") throw std::invalid_argument("unknown scene");
-    auto film=pt::Film::testPattern(o.width,o.height);
+    pt::Film film(o.width,o.height);
+    pt::PathStats stats;
+    if(o.scene=="pattern") film=pt::Film::testPattern(o.width,o.height);
+    else {
+        auto scene=pt::makeScene(o.scene);
+        for(int y=0;y<o.height;++y) for(int x=0;x<o.width;++x) {
+            const std::uint64_t pixel=std::uint64_t(y)*o.width+x;
+            for(int i=0;i<o.spp;++i) {
+                auto ray=scene.camera.ray((x+pt::sample1D(pixel,i,0,o.seed))/o.width,
+                    (y+pt::sample1D(pixel,i,1,o.seed))/o.height,double(o.width)/o.height);
+                film.add(x,y,pt::radiance(scene,nullptr,ray,pixel,i,o.seed,o.depth,o.integrator,stats));
+            }
+        }
+    }
     std::ostringstream json;
-    json<<"{\"scene\":\"pattern\",\"spp\":1,\"width\":"<<o.width<<",\"height\":"<<o.height
+    json<<"{\"scene\":\""<<o.scene<<"\",\"spp\":"<<(o.scene=="pattern"?1:o.spp)<<",\"width\":"<<o.width<<",\"height\":"<<o.height
         <<",\"source_sha\":\""<<PT_SHA<<"\",\"configuration\":\""<<PT_CONFIG<<"\"}";
     pt::saveFilm(film,o.output,json.str());
     std::cout<<json.str()<<'\n';

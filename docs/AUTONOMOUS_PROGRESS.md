@@ -5,3 +5,7 @@
 ## PT0
 
 空仓库 main 引导，核对 PRIVATE 与默认分支 main。Apple arm64，Apple Clang 21，CMake 4.4.3。cmake --preset debug、cmake --build --preset debug、ctest --preset debug 通过。独立 Python 读取 273×97 PFM 与 PNG 全部通道，覆盖 DEFLATE 块边界。启用桌面依赖的 Release 构建通过。共享 flock 下运行 python3 scripts/validate_viewer.py build/desktop/viewer/pt_viewer artifacts/pt0-window，960×640 逻辑窗口对应 1920×1280 GL 4.1 framebuffer，391 个测试图像素 RGB 全等。证据见 evidence/pt0-window.json。恢复时重跑上述预设和锁内窗口测试，再进入几何阶段。
+
+## PT1
+
+Debug 三项 CTest 通过。首次 Lambert 常量环境测试发现斜向次级射线在水平面出现假命中，修正三角形平面 t 计算后重跑通过。Release CLI 用 --scene cornell --width 48 --height 48 --spp 64 --seed 7 --max-depth 5 --output artifacts/pt1/cornell.png 生成 BSDF-only 图。8192 样本白地板探针左侧间接 RGB (0.1061,0.0408,0.0276)，右侧 (0.0439,0.0847,0.0378)。恢复时运行 ctest --preset debug -R 'geometry|lambert'。
