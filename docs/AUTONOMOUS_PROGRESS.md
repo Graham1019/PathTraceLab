@@ -9,3 +9,7 @@
 ## PT1
 
 Debug 三项 CTest 通过。首次 Lambert 常量环境测试发现斜向次级射线在水平面出现假命中，修正三角形平面 t 计算后重跑通过。Release CLI 用 --scene cornell --width 48 --height 48 --spp 64 --seed 7 --max-depth 5 --output artifacts/pt1/cornell.png 生成 BSDF-only 图。8192 样本白地板探针左侧间接 RGB (0.1061,0.0408,0.0276)，右侧 (0.0439,0.0847,0.0378)。恢复时运行 ctest --preset debug -R 'geometry|lambert'。
+
+## PT2
+
+Debug 四项 CTest 通过。build/debug/test_geometry_bvh 用 6000 条固定射线分别比较 closest/any，2123 条射线命中，brute/equal/SAH 图元测试数 2161765/67321/51832；详细边界与栈证明见 geometry-validation.md。恢复时用 ctest --preset debug -R geometry_bvh 重跑，CLI 可用 --accel brute|equal|sah。

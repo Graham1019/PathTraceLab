@@ -14,13 +14,13 @@ void checkFinite(Vec3 value, uint64_t pixel, uint64_t sample, int bounce, const 
 }
 }
 
-Vec3 radiance(const Scene& scene, const Intersector*, const Ray& primary, uint64_t pixel,
+Vec3 radiance(const Scene& scene, const Intersector* accel, const Ray& primary, uint64_t pixel,
               uint64_t sample, uint64_t seed, int maxDepth, Integrator integrator, PathStats& stats) {
     Vec3 result{}, beta{1,1,1};
     Ray ray = primary;
     for (int bounce=0; ; ++bounce) {
         Hit hit{};
-        const bool found = bruteClosest(scene.primitives,ray,0,std::numeric_limits<double>::infinity(),hit,stats.trace);
+        const bool found = accel ? accel->closest(ray,0,std::numeric_limits<double>::infinity(),hit,stats.trace) : bruteClosest(scene.primitives,ray,0,std::numeric_limits<double>::infinity(),hit,stats.trace);
         if (!found) {
             if (integrator == Integrator::Bsdf) result = result + beta * scene.environment;
             checkFinite(result,pixel,sample,bounce,"environment radiance");
