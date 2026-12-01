@@ -1,0 +1,152 @@
+// Coordinate hash matches pt::mixBits / sample1D. Project the top 24 bits
+// onto a binary32 grid, so even the largest random variate is strictly < 1.
+inline ulong pt_mix_bits(ulong x) {
+    x = (x ^ (x >> 30u)) * 0xbf58476d1ce4e5b9ul;
+    x = (x ^ (x >> 27u)) * 0x94d049bb133111ebul;
+    return x ^ (x >> 31u);
+}
+
+inline ulong pt_sample_bits(ulong pixel, ulong sample, uint dimension, ulong seed) {
+    ulong key = pt_mix_bits(seed ^ 0xd1b54a32d192ed03ul);
+    key = pt_mix_bits(key ^ pixel);
+    key = pt_mix_bits(key ^ sample ^ 0x9e3779b97f4a7c15ul);
+    return pt_mix_bits(key ^ ulong(dimension));
+}
+
+inline float pt_random_float(ulong bits) {
+    return float(uint(bits >> 40u)) * 0x1.0p-24f;
+}
+
+inline float pt_sample1d(ulong pixel, ulong sample, uint dimension, ulong seed) {
+    return pt_random_float(pt_sample_bits(pixel, sample, dimension, seed));
+}
+
+kernel void pt_rng_probe(device const ulong4 *vectors [[buffer(0)]], device uint4 *out [[buffer(1)]],
+                         constant uint &count [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+    if (i >= count) return;
+    ulong4 query = vectors[i];
+    ulong bits = pt_sample_bits(query.x, query.y, uint(query.z), query.w);
+    out[i] = uint4(uint(bits), uint(bits >> 32u), as_type<uint>(pt_random_float(bits)), uint(bits >> 40u));
+}
+
+inline float pt_max_component(float3 v) {
+    return max(v.x, max(v.y, v.z));
+}
+
+inline float3 pt_from_local(float3 n, float3 local) {
+    float3 axis = abs(n.z) < 0.9f ? float3(0,0,1) : float3(0,1,0);
+    float3 tangent = normalize(cross(axis,n));
+    return local.x*tangent + local.y*cross(n,tangent) + local.z*n;
+}
+
+inline float3 pt_lambert_direction(float3 n, float u, float v) {
+    float r = sqrt(u), phi = 6.2831853071795864769f*v;
+    return normalize(pt_from_local(n, float3(r*cos(phi), r*sin(phi), sqrt(1.0f-u))));
+}
+
+inline bool pt_path_radiance(constant PtSceneInfo &info, device const PtPrimitive *primitives,
+                             device const PtNode *nodes, device const uint *indices,
+                             device const PtMaterial *materials, thread const PtRay &primary,
+                             ulong pixel, uint sample, ulong seed, uint maxDepth, bool useBvh,
+                             thread float3 &radiance, device atomic_uint *errors) {
+    PtRay ray = primary;
+    float3 beta = float3(1.0f);
+    radiance = float3(0.0f);
+    for (uint bounce=0; bounce<=maxDepth; ++bounce) {
+        PtHit hit;
+        if (!pt_trace_geometry(info,primitives,nodes,indices,ray,useBvh,false,false,hit,errors)) {
+            radiance += beta*info.environment.xyz;
+            break;
+        }
+        PtMaterial material = materials[hit.meta.y];
+        if (material.meta.x != 0u) {
+            pt_geometry_error(errors,0);
+            return false;
+        }
+        if (hit.meta.z != 0u && pt_max_component(material.emission.xyz) > 0.0f)
+            radiance += beta*material.emission.xyz;
+        if (pt_max_component(material.color.xyz) == 0.0f || bounce == maxDepth) break;
+        float3 normal = hit.meta.z ? hit.normalT.xyz : -hit.normalT.xyz;
+        if (dot(normal,-ray.direction.xyz) <= 0.0f) break;
+        uint base = 2u + 8u*bounce;
+        float3 wi = pt_lambert_direction(normal, pt_sample1d(pixel,sample,base+3u,seed),
+                                                 pt_sample1d(pixel,sample,base+4u,seed));
+        if (dot(normal,wi) <= 0.0f) break;
+        // Cosine density p(w)=cos(theta)/pi [sr^-1]. f*cos(theta)/p(w) gives albedo.
+        beta *= material.color.xyz;
+        if (!all(isfinite(beta))) {
+            pt_geometry_error(errors,2);
+            return false;
+        }
+        if (bounce >= 3u) {
+            float survival = clamp(pt_max_component(beta),0.05f,0.95f);
+            if (pt_sample1d(pixel,sample,base+6u,seed) >= survival) break;
+            beta /= survival;
+        }
+        ray = pt_spawn_ray(hit,wi);
+        if (!all(isfinite(beta)) || !all(isfinite(ray.origin.xyz)) || !all(isfinite(ray.direction.xyz))) {
+            pt_geometry_error(errors,2);
+            return false;
+        }
+    }
+    if (!all(isfinite(radiance))) {
+        pt_geometry_error(errors,2);
+        return false;
+    }
+    return true;
+}
+
+kernel void pt_trace_paths(constant PtSceneInfo &info [[buffer(0)]],
+                           device const PtPrimitive *primitives [[buffer(1)]],
+                           device const PtNode *nodes [[buffer(2)]], device const uint *indices [[buffer(3)]],
+                           device const PtMaterial *materials [[buffer(4)]],
+                           device float4 *sums [[buffer(6)]], device uint *counts [[buffer(7)]],
+                           constant uint4 *params [[buffer(8)]], device atomic_uint *errors [[buffer(9)]],
+                           uint2 pixel [[thread_position_in_grid]]) {
+    uint2 size = params[0].xy;
+    if (any(pixel >= size)) return;
+    uint id = pixel.y*size.x + pixel.x;
+    uint first = params[0].z, batch = params[0].w, maxDepth = params[1].z;
+    if (counts[id] != first || batch == 0u || batch > 16u || first > 0xffffffffu - batch) {
+        pt_geometry_error(errors,3);
+        return;
+    }
+    if (maxDepth > 256u || params[1].w != 0u || params[2].x > 2u) {
+        pt_geometry_error(errors,0);
+        return;
+    }
+    ulong seed = (ulong(params[1].y) << 32u) | ulong(params[1].x);
+    float3 sum = sums[id].xyz;
+    for (uint i=0; i<batch; ++i) {
+        uint sample = first+i;
+        float2 jitter(pt_sample1d(id,sample,0u,seed),pt_sample1d(id,sample,1u,seed));
+        PtRay primary = pt_camera_ray(info,(float2(pixel)+jitter)/float2(size),float(size.x)/float(size.y));
+        float3 value;
+        if (!pt_path_radiance(info,primitives,nodes,indices,materials,primary,id,sample,seed,maxDepth,
+                              params[2].x != 0u,value,errors)) return;
+        sum += value;
+    }
+    if (!all(isfinite(sum))) {
+        pt_geometry_error(errors,2);
+        return;
+    }
+    // One invocation owns this pixel. Publish sum and count at the same sample boundary.
+    sums[id] = float4(sum,0.0f);
+    counts[id] = first+batch;
+}
+
+inline float3 pt_display_rgb(float3 linear, float exposure) {
+    linear = max(linear,float3(0.0f));
+    float3 mapped = linear/(linear+exp2(-exposure));
+    return select(1.055f*pow(mapped,float3(1.0f/2.4f))-0.055f,12.92f*mapped,mapped<=0.0031308f);
+}
+
+// The target is BGRA8Unorm (no hardware sRGB OETF). The transform applies only here.
+fragment float4 pt_film_display(Raster in [[stage_in]], device const float4 *sums [[buffer(0)]],
+                                device const uint *counts [[buffer(1)]], constant uint2 &size [[buffer(2)]],
+                                constant float &exposure [[buffer(3)]]) {
+    uint2 pixel = min(uint2(in.position.xy),size-1u);
+    uint id = pixel.y*size.x + pixel.x, count = counts[id];
+    float3 mean = count ? sums[id].xyz/float(count) : float3(0.0f);
+    return float4(pt_display_rgb(mean,exposure),1.0f);
+}

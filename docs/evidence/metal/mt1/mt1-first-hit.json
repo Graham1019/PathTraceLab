@@ -1,0 +1,104 @@
+{
+  "drawable_pixels" : [
+    962,
+    642
+  ],
+  "shader_mode" : "precompiled-metallib",
+  "scene" : "cornell",
+  "configuration" : "Release",
+  "max_channel_error" : 0,
+  "passed" : true,
+  "backend" : "metal",
+  "registry_id" : 4294968609,
+  "composited_window" : {
+    "method" : "screencapture-own-window",
+    "content_xy" : [
+      0,
+      56
+    ],
+    "mean_absolute_srgb_code_error" : 0.052721088435374153,
+    "samples" : 392,
+    "max_srgb_code_error" : 1,
+    "file" : "\/Users\/grahm\/Documents\/ChatGPT\/PathTraceLab-metal\/artifacts\/ci-8045769\/normal\/composited-window-58801E76-48B5-40A8-865F-C06B09EB53F2.png",
+    "tolerance_codes" : 4,
+    "window_id" : 72435,
+    "png_pixels" : [
+      962,
+      698
+    ],
+    "reference_span" : 255
+  },
+  "source_sha" : "8045769859df35f63be7cfb74adce24441337936",
+  "os" : "Version 26.7.3 (Build 25G342)",
+  "mismatched_pixels" : 0,
+  "library_path" : "\/private\/tmp\/PathTraceLab MT 离线 8045769\/share\/pathtracelab\/pt.metallib",
+  "capture" : "rendered drawable BGRA8Unorm, blit before present; content only",
+  "png" : "mt1-first-hit.png",
+  "submissions" : 2,
+  "samples" : [
+    {
+      "xy" : [
+        0,
+        0
+      ],
+      "actual_rgba8" : [
+        0,
+        0,
+        0,
+        255
+      ],
+      "expected_rgba8" : [
+        0,
+        0,
+        0,
+        255
+      ]
+    },
+    {
+      "xy" : [
+        481,
+        321
+      ],
+      "actual_rgba8" : [
+        128,
+        128,
+        255,
+        255
+      ],
+      "expected_rgba8" : [
+        128,
+        128,
+        255,
+        255
+      ]
+    },
+    {
+      "xy" : [
+        961,
+        641
+      ],
+      "actual_rgba8" : [
+        0,
+        0,
+        0,
+        255
+      ],
+      "expected_rgba8" : [
+        0,
+        0,
+        0,
+        255
+      ]
+    }
+  ],
+  "view" : "normal",
+  "presented_time_s" : 0,
+  "window_points" : [
+    481,
+    321
+  ],
+  "pixels_checked" : 549,
+  "tolerance_unorm_codes" : 1,
+  "device" : "Apple M5 Pro",
+  "presents_with_transaction" : false
+}

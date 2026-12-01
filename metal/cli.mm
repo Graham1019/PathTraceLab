@@ -1,5 +1,9 @@
 #include "probe.hpp"
 #include "geometry_checks.hpp"
+#include "film_checks.hpp"
+#include "metal_output.hpp"
+#include "pt/cli_options.hpp"
+#include <chrono>
 #include "pt_version.hpp"
 
 #import <Foundation/Foundation.h>
@@ -55,22 +59,83 @@ int cli(int argc, char** argv) {
         print_json(fields);
         return device ? 0 : 77;
     }
-    std::string operation;
-    std::string development_shader;
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    const auto ms = [](auto a, auto b) { return std::chrono::duration<double,std::milli>(b-a).count(); };
+    std::string operation, development_shader;
+    pt::CliOptions options;
+    options.settings.integrator = pt::Integrator::Bsdf;
+    uint32_t batch = 4;
+    bool render_options = false, timings = false;
     for (int index = 1; index < argc; ++index) {
         const std::string_view arg = argv[index];
-        if ((arg == "--probe" || arg == "--geometry-check") && operation.empty()) {
+        if (arg == "--help") {
+            std::puts("pt_metal_cli [--headless] --scene NAME --width W --height H --spp N --seed N "
+                      "--integrator bsdf --accel brute|sah --max-depth N --output image.png "
+                      "[--batch 1..16] [--timings]\n"
+                      "Device tests: --probe | --geometry-check | --film-check [--development-shader PATH]");
+            return 0;
+        }
+        if (arg == "--probe" || arg == "--geometry-check" || arg == "--film-check") {
+            if (!operation.empty()) throw std::invalid_argument("select one Metal operation");
             operation = arg;
-        } else if (arg == "--development-shader" && development_shader.empty() && index + 1 < argc) {
-            development_shader = argv[++index];
-            if (development_shader.empty()) throw std::runtime_error("empty development shader path");
+        } else if (arg == "--headless" || arg == "--timings") {
+            render_options = true;
+            if (arg == "--timings") timings = true;
         } else {
-            throw std::runtime_error("usage: pt_metal_cli --device | --version | (--probe | --geometry-check) [--development-shader PATH]");
+            if (++index == argc) throw std::invalid_argument("missing value for " + std::string(arg));
+            const std::string_view value = argv[index];
+            if (arg == "--development-shader") {
+                if (value.empty()) throw std::invalid_argument("empty shader path");
+                development_shader = value;
+            } else {
+                render_options = true;
+                if (arg == "--batch") batch = pt::cli_integer<uint32_t>(value,1,16);
+                else pt::render_option(options, arg, value);
+            }
         }
     }
-    if (operation.empty()) throw std::runtime_error("select --version, --device, --geometry-check or --probe");
+    if (render_options && !operation.empty()) throw std::invalid_argument("render options require headless rendering");
     auto context = pt::metal::open_context(development_shader);
     if (operation == "--geometry-check") return geometry_checks(context);
+    if (operation == "--film-check") return film_checks(context);
+    if (operation.empty()) {
+        const auto& settings = options.settings;
+        pt::validateOutput(options.output);
+        const auto scene = pt::makeScene(settings.scene,settings.galleryRoughness);
+        pt::metal::PathFilm film(context, scene, settings, 1);
+        NSMutableArray* passes = timings ? [NSMutableArray array] : nil;
+        const auto trace_start = Clock::now();
+        while (film.submitted_spp() < static_cast<uint32_t>(settings.spp)) {
+            @autoreleasepool {
+                const auto count = std::min(batch, static_cast<uint32_t>(settings.spp) - film.submitted_spp());
+                const auto first = film.submitted_spp();
+                const auto result = film.run_batch(count);
+                if (timings) [passes addObject:@{@"first_sample":@(first), @"batch":@(count),
+                    @"cpu_encode_ms":@(result.cpu_encode_ms), @"cpu_submit_ms":@(result.cpu_submit_ms), @"gpu_trace_cb_ms":@(result.gpu_trace_ms),
+                    @"submit_to_complete_wall_ms":@(result.wall_ms)}];
+            }
+            if (settings.timeMs && ms(trace_start,Clock::now()) >= settings.timeMs) break;
+        }
+        const auto trace_end = Clock::now();
+        auto frame = film.snapshot();
+        auto fields = pt::metal::film_metadata(context,settings,frame,0);
+        const auto setup = film.setup();
+        fields[@"pack_bvh_ms"] = @(setup.pack_bvh_ms);
+        fields[@"upload_ms"] = @(setup.upload_ms);
+        fields[@"pipeline_ms"] = @(setup.pipeline_ms);
+        fields[@"allocation_ms"] = @(setup.allocation_ms);
+        fields[@"clear_wall_ms"] = @(setup.clear_wall_ms);
+        fields[@"trace_loop_wall_ms"] = @(ms(trace_start,trace_end));
+        fields[@"batch"] = @(batch);
+        if (timings) fields[@"passes"] = passes;
+        const auto save_start = Clock::now();
+        pt::metal::save_snapshot(frame, options.output, fields, 0);
+        fields[@"save_wall_ms"] = @(ms(save_start,Clock::now()));
+        fields[@"cli_wall_ms"] = @(ms(start,Clock::now()));
+        print_json(fields);
+        return 0;
+    }
     const auto result = pt::metal::run_probe(context);
     auto fields = identity();
     device_info(fields, context.device);

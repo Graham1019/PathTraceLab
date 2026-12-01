@@ -63,3 +63,7 @@ MT0 探针使用 67 条有效记录及 29 条尾部哨兵。原生 MTKView 以 d
 ## MT1 · 场景上传、GPU 求交与首命中
 
 完整实现位于本节提交。沿用原始 SAH 拓扑，为 float 几何重新保守拟合叶节点；在 host 和设备端分别控制索引与遍历栈边界。开发集成在 M5 Pro 通过 414 条固定射线的 CPU double、量化几何及 GPU brute/SAH 对照。开放端点量化夹具出现预期的唯一分类差异，3 项损坏输入在指定断言处被拒绝。五个真实 Cornell 首命中窗口均通过像素对照。遇到呈现回调时间为零时，自检可用已经获准的仅本窗口截图与同帧 drawable 比较，保留原始时间和合成误差。本机 CPU geometry、geometry_bvh、transport_lambert 均通过。完整命令和容差见 [MT1](metal-geometry.md)。离线 CI 制品按该源码提交复测。用户验收 Pending。
+
+## MT2 · Lambert、渐进 Film 与导出
+
+本节提交引入真实 Metal 路径采样、独立 CLI 和默认渐进窗口。M5 Pro 开发集成通过 7 组 RNG 固定向量、5 个解析场景，23×17 Film 的 1+2+4 spp 与一次 7 spp 的原始 float/uint 字节完全一致。Cornell 左侧间接 RGB 约为 (0.09787,0.03938,0.02935)，右侧为 (0.03675,0.07904,0.03283)，每侧每深度 8960 条路径。独立 PFM/PNG 解码通过，3 次 31×19、11 spp 输出的线性载荷相同。真实窗口在 8 spp 暂停并核对全部像素计数，恢复至 96 spp 后在 +0.5 EV 下逐像素比较 GPU 显示和 CPU 显示变换。原 CPU 输出回归 3/3 通过。[MT2 设计与复现](metal-film.md)。用户验收 Pending。下一阶段接入三种估计器、GGX 和玻璃。

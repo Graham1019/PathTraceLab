@@ -19,3 +19,5 @@ python3 scripts/with_lab_lock.py gpu -- build/mac-metal-release/metal/pt_metal_v
 ```
 
 数值测试对原场景运行 CPU brute 和 SAH，随后对解码后的 float 几何运行独立的 CPU double 求交，最后与 GPU 两种遍历比较。图元、材质、正反面、遮挡位、ABI 字和尾部哨兵要求相等。普通射线的距离容差为 64 个 float epsilon 乘以距离尺度，位置为 96 个 epsilon 乘以较大尺度，单位法线为 768 个 epsilon。构造的三角形 z=1+2⁻²⁷，沿负 Z 从 z=2 查询到开区间上界 1，原始场景命中；量化后三角形落在端点，两种 packed 参考均应 miss。截断数组、不合法索引、截短 Metal buffer 必须触发指定主机断言。
+
+源码 `8045769859df35f63be7cfb74adce24441337936` 的离线库及安装树已在 M5 Pro 仓库外运行。414 条射线通过，普通 Lab 射线的最大距离绝对误差为 2.59×10⁻⁶，单位法线最大 L2 误差为 1.18×10⁻⁵。5 种视图各对照 549 个 CPU double 参考像素，最大通道误差为 0。normal、id 和 depth 在时间戳为 0 时另外校验了操作系统对本窗口的合成结果；其余两种取得了正呈现时间。完整记录在 `artifacts/ci-8045769/`。[射线数据](evidence/metal/mt1/geometry.json) · [真实窗口](evidence/metal/mt1/mt1-first-hit.png) · [CI](https://github.com/Graham1019/PathTraceLab/actions/runs/46700522829)

@@ -4,6 +4,7 @@
 
 #include "probe.hpp"
 #include "first_hit.hpp"
+#include "progressive_viewer.hpp"
 #include "window_receipt.hpp"
 #include "pt_version.hpp"
 
@@ -409,7 +410,8 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         try {
             std::string shader, scene = "cornell", mode;
-            std::filesystem::path output;
+            std::filesystem::path output, progressive_test;
+            bool pattern = false;
             for (int i = 1; i < argc; ++i) {
                 const std::string arg = argv[i];
                 if (arg == "--version" && argc == 2) {
@@ -417,16 +419,22 @@ int main(int argc, char **argv) {
                     return 0;
                 }
                 if (arg == "--help" && argc == 2) {
-                    std::cout << "pt_metal_viewer [--development-shader FILE] [--self-test EVIDENCE_DIR]\n";
+                    std::cout << "pt_metal_viewer [--development-shader FILE] [--progressive-test DIR | --self-test DIR | --first-hit MODE --scene NAME]\n";
                     return 0;
                 }
-                if (arg == "--self-test" && i + 1 < argc) output = argv[++i];
+                if (arg == "--probe-window") pattern = true;
+                else if (arg == "--progressive-test" && i + 1 < argc) progressive_test = argv[++i];
+                else if (arg == "--self-test" && i + 1 < argc) output = argv[++i];
                 else if (arg == "--first-hit" && i + 1 < argc) mode = argv[++i];
                 else if (arg == "--scene" && i + 1 < argc) scene = argv[++i];
                 else if (arg == "--development-shader" && i + 1 < argc) shader = argv[++i];
                 else throw std::runtime_error("unknown or incomplete argument: " + arg);
             }
-            return runWindow(shader, output, scene, mode);
+            if (!output.empty() || !mode.empty() || pattern) {
+                if (!progressive_test.empty()) throw std::invalid_argument("choose one window test");
+                return runWindow(shader, output, scene, mode);
+            }
+            return run_progressive_viewer(shader, progressive_test);
         } catch (const std::exception &error) {
             std::cerr << "pt_metal_viewer: " << error.what() << '\n';
             return 1;

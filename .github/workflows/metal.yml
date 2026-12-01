@@ -49,6 +49,8 @@ jobs:
             test "$status" == 0
             stage/bin/pt_metal_cli --probe
             stage/bin/pt_metal_cli --geometry-check
-            echo "Metal compute and geometry probes passed" >> "$GITHUB_STEP_SUMMARY"
+            stage/bin/pt_metal_cli --film-check
+            python3 tests/metal_exports.py stage/bin/pt_metal_cli
+            echo "Metal compute, geometry, Film and HDR export probes passed" >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "MTKView ordinary window Not run on hosted CI" >> "$GITHUB_STEP_SUMMARY"
