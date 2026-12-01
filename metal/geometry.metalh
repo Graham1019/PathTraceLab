@@ -22,7 +22,13 @@ inline float pt_next_float(float value, float toward) {
 }
 
 inline void pt_geometry_error(device atomic_uint *errors, uint category) {
-    atomic_fetch_add_explicit(errors + category, 1u, memory_order_relaxed);
+    // Never turn a recorded fault back into a clean zero, even on a long run.
+    device atomic_uint *counter = errors + category;
+    uint observed = atomic_load_explicit(counter, memory_order_relaxed);
+    while (observed != 0xffffffffu &&
+           !atomic_compare_exchange_weak_explicit(counter, &observed, observed + 1u,
+                                                  memory_order_relaxed, memory_order_relaxed)) {}
+
 }
 
 inline PtHit pt_miss() {
@@ -58,10 +64,11 @@ inline PtRay pt_spawn_ray(thread const PtHit &hit, float3 outgoing) {
     return ray;
 }
 
-inline bool pt_shadow_ray(thread const PtHit &hit, float3 target, float3 normal, thread PtRay &ray) {
+inline bool pt_shadow_ray(thread const PtHit &hit, float3 target, float3 targetError,
+                          float3 normal, thread PtRay &ray) {
     float3 to = target - hit.position.xyz;
     float3 start = pt_offset_point(hit.position.xyz, hit.error.xyz, hit.normalT.xyz, to);
-    float3 end = pt_offset_point(target, abs(target) * pt_float_allowance, normal, -to);
+    float3 end = pt_offset_point(target, targetError, normal, -to);
     float3 segment = end - start;
     if (!all(isfinite(segment)) || !(dot(segment,to) > 0.0f)) return false;
     ray.origin = float4(start, 0.0f);
@@ -154,8 +161,12 @@ inline bool pt_triangle_hit(device const PtPrimitive &primitive, thread const Pt
     weights /= sum;
     float3 wa = a*weights.x, wb = b*weights.y, wc = c*weights.z;
     hit.normalT = float4(normalize(geometric),t);
-    hit.position = float4(wa+wb+wc, 0.0f);
-    hit.error = float4((abs(wa)+abs(wb)+abs(wc))*pt_float_allowance,0.0f);
+    // A common vertex component is exactly known (e.g. z for a level plane).
+    // Retain it directly so a nominal interpolation error cannot cross a thin gap.
+    bool3 constantAxis = (a == b) & (b == c);
+    hit.position = float4(select(wa+wb+wc, a, constantAxis), 0.0f);
+    float3 interpolationError = (abs(wa)+abs(wb)+abs(wc))*pt_float_allowance;
+    hit.error = float4(select(interpolationError, float3(0.0f), constantAxis), 0.0f);
     return true;
 }
 

@@ -1,0 +1,386 @@
+#include "lifecycle_checks.hpp"
+#include "pt_version.hpp"
+#include <zlib.h>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+
+namespace pt::metal {
+namespace {
+using Clock = std::chrono::steady_clock;
+using State = LifecycleState;
+namespace fs = std::filesystem;
+
+void check(bool ok, const std::string& msg) {
+    if (!ok) throw std::runtime_error("MT4 lifecycle: " + msg);
+}
+NSString* ns(const std::string& text) { return [NSString stringWithUTF8String:text.c_str()]; }
+NSURL* url(const fs::path& p) {
+    return [NSURL fileURLWithFileSystemRepresentation:p.c_str() isDirectory:NO relativeToURL:nil];
+}
+void json_file(const fs::path& p, NSDictionary* report) {
+    NSError* error = nil;
+    NSData* data = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:&error];
+    if (!data || ![data writeToURL:url(p) options:NSDataWritingAtomic error:&error])
+        throw std::runtime_error(error.localizedDescription.UTF8String ?: "cannot write lifecycle evidence");
+}
+
+NSControl* control(NSPanel* panel, NSString* identifier) {
+    for (NSView* view in panel.contentView.subviews)
+        if ([view.identifier isEqualToString:identifier] && [view isKindOfClass:NSControl.class])
+            return (NSControl*)view;
+    throw std::runtime_error(std::string("missing native control ") + identifier.UTF8String);
+}
+void send_action(NSControl* c) {
+    check(c.enabled && c.action && [NSApp sendAction:c.action to:c.target from:c], "native control action unavailable");
+}
+void choose(NSPanel* panel, NSString* id, NSString* title) {
+    NSPopUpButton* popup = (NSPopUpButton*)control(panel, id);
+    check([popup isKindOfClass:NSPopUpButton.class] && [popup itemWithTitle:title], "missing popup item");
+    [popup selectItemWithTitle:title];
+    send_action(popup);
+}
+void slide(NSPanel* panel, NSString* id, double value) {
+    NSSlider* slider = (NSSlider*)control(panel, id);
+    check([slider isKindOfClass:NSSlider.class] && value >= slider.minValue && value <= slider.maxValue,
+          "slider range or type");
+    slider.doubleValue = value;
+    send_action(slider);
+}
+void click(NSPanel* panel, NSString* id) {
+    NSButton* button = (NSButton*)control(panel, id);
+    check([button isKindOfClass:NSButton.class] && button.enabled, "button unavailable");
+    [button performClick:nil];
+}
+
+// Send input only to this window. No global event tap, cursor warp, or AX permission.
+NSDictionary* orbit_and_zoom(NSWindow* window, MTKView* view) {
+    [window makeKeyAndOrderFront:nil];
+    [window makeFirstResponder:view];
+    const NSPoint start = [view convertPoint:NSMakePoint(NSMidX(view.bounds), NSMidY(view.bounds)) toView:nil];
+    auto mouse = [&](NSEventType type, int step) {
+        NSPoint p = NSMakePoint(start.x + 4 * step, start.y + 2 * step);
+        NSEvent* e = [NSEvent mouseEventWithType:type location:p modifierFlags:0
+                  timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
+                  eventNumber:100 + step clickCount:1 pressure:0.7];
+        if (type == NSEventTypeLeftMouseDragged) {
+            CGEventSetIntegerValueField(e.CGEvent, kCGMouseEventDeltaX, 4);
+            CGEventSetIntegerValueField(e.CGEvent, kCGMouseEventDeltaY, -2);
+        }
+        [window sendEvent:e];
+    };
+    mouse(NSEventTypeLeftMouseDown, 0);
+    for (int i = 1; i <= 7; ++i) mouse(NSEventTypeLeftMouseDragged, i);
+    mouse(NSEventTypeLeftMouseUp, 7);
+    CGEventRef wheel = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitPixel, 1, 24);
+    check(wheel != nullptr, "create local wheel event");
+    const NSPoint screen = [window convertPointToScreen:start];
+    CGEventSetLocation(wheel, CGPointMake(screen.x, NSMaxY(NSScreen.screens.firstObject.frame) - screen.y));
+    CGEventSetIntegerValueField(wheel, kCGMouseEventWindowUnderMousePointer, window.windowNumber);
+    CGEventSetIntegerValueField(wheel, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, window.windowNumber);
+    CGEventSetIntegerValueField(wheel, kCGScrollWheelEventPointDeltaAxis1, 24);
+    NSEvent* event = [NSEvent eventWithCGEvent:wheel];
+    CFRelease(wheel);
+    check(event && event.type == NSEventTypeScrollWheel, "create local Cocoa wheel event");
+    // A locally synthesized CG scroll event has no AppKit window routing record.
+    // Deliver the real NSEvent to the same responder AppKit uses for this view.
+    [view scrollWheel:event];
+    return @{@"delivery":@"MTKView scrollWheel:", @"type":@(event.type),
+        @"precise":@(event.hasPreciseScrollingDeltas), @"scrolling_delta_y":@(event.scrollingDeltaY),
+        @"cg_point_delta_y":@(CGEventGetIntegerValueField(event.CGEvent,kCGScrollWheelEventPointDeltaAxis1)),
+        @"target_window":@(window.windowNumber)};
+}
+
+std::uint32_t big32(const std::uint8_t* p) {
+    return (std::uint32_t(p[0]) << 24) | (std::uint32_t(p[1]) << 16) | (std::uint32_t(p[2]) << 8) | p[3];
+}
+// The CPU exporter writes truecolor RGB8 with byte filter zero. zlib independently
+// decompresses the IDAT stream, leaving exactly the displayed top-down RGB codes.
+std::vector<std::uint8_t> png_rows(const fs::path& path, int w, int h) {
+    NSData* data = [NSData dataWithContentsOfURL:url(path)];
+    const auto* p = static_cast<const std::uint8_t*>(data.bytes);
+    const std::size_t length = data.length;
+    const std::uint8_t signature[]{137,80,78,71,13,10,26,10};
+    check(length > 8 && std::memcmp(p, signature, 8) == 0, "saved PNG signature");
+    std::vector<std::uint8_t> compressed;
+    bool header = false, end = false;
+    std::size_t i = 8;
+    while (i + 12 <= length) {
+        const std::size_t bytes = big32(p + i);
+        check(bytes <= length - i - 12, "saved PNG truncated chunk");
+        const auto* kind = p + i + 4;
+        const auto* payload = kind + 4;
+        check(crc32(0, kind, static_cast<uInt>(bytes + 4)) == big32(payload + bytes), "saved PNG CRC");
+        if (!std::memcmp(kind, "IHDR", 4)) {
+            check(bytes == 13 && big32(payload) == unsigned(w) && big32(payload+4) == unsigned(h) &&
+                  payload[8] == 8 && payload[9] == 2 && payload[12] == 0, "saved PNG dimensions/format");
+            header = true;
+        } else if (!std::memcmp(kind, "IDAT", 4)) {
+            compressed.insert(compressed.end(), payload, payload + bytes);
+        } else if (!std::memcmp(kind, "IEND", 4)) {
+            end = true;
+        }
+        i += 12 + bytes;
+    }
+    check(i == length && header && end && !compressed.empty(), "saved PNG chunks");
+    const std::size_t stride = 1 + 3 * std::size_t(w);
+    std::vector<std::uint8_t> raw(stride * h);
+    uLongf actual = raw.size();
+    check(uncompress(raw.data(), &actual, compressed.data(), compressed.size()) == Z_OK && actual == raw.size(),
+          "saved PNG decompression");
+    for (int y = 0; y < h; ++y) check(!raw[y * stride], "saved PNG unsupported scanline filter");
+    return raw;
+}
+
+NSDictionary* verify_saved(const fs::path& dir, const State& ticket) {
+    NSData* data = [NSData dataWithContentsOfURL:url(dir / "lifecycle-save.json")];
+    check(data != nil, "missing save metadata");
+    NSDictionary* j = [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr];
+    check([j isKindOfClass:NSDictionary.class], "saved JSON type");
+    NSDictionary* expected = @{@"source_sha":@PT_SHA, @"backend":@"metal", @"scene":@"gallery", @"integrator":@"mis",
+        @"generation":@(ticket.inflight_generation), @"request":@(ticket.request), @"spp":@(ticket.inflight_spp),
+        @"sample_first":@0, @"sample_end":@(ticket.inflight_spp),
+        @"width":@(ticket.width), @"height":@(ticket.height), @"seed":@(ticket.settings.seed),
+        @"path_samples":@(std::uint64_t(ticket.width) * ticket.height * ticket.inflight_spp),
+        @"nonfinite_count":@0, @"accumulation":@"float32-linear-rgb"};
+    for (NSString* key in expected)
+        check([j[key] isEqual:expected[key]], std::string("save identity ") + key.UTF8String);
+    auto parameter = [&](NSString* key, double value) {
+        check(j[key] && std::abs([j[key] doubleValue] - value) < 1e-8, std::string("save parameter ") + key.UTF8String);
+    };
+    parameter(@"yaw", ticket.settings.yaw);
+    parameter(@"pitch", ticket.settings.pitch);
+    parameter(@"zoom", ticket.settings.zoom);
+    parameter(@"gallery_roughness", ticket.settings.galleryRoughness);
+    parameter(@"display_exposure_ev", ticket.exposure);
+    const int w = ticket.width, h = ticket.height;
+    const auto rgb = png_rows(dir / "lifecycle-save.png", w, h);
+    std::ifstream pfm(dir / "lifecycle-save.pfm", std::ios::binary);
+    std::string magic, dims, scale;
+    std::getline(pfm, magic); std::getline(pfm, dims); std::getline(pfm, scale);
+    check(magic == "PF" && dims == std::to_string(w)+" "+std::to_string(h) && scale == "-1.0", "saved PFM header");
+    std::vector<float> linear(std::size_t(w) * h * 3);
+    pfm.read(reinterpret_cast<char*>(linear.data()), static_cast<std::streamsize>(linear.size() * sizeof(float)));
+    check(pfm.good() && pfm.peek() == EOF, "saved PFM payload length");
+    int max_error = 0;
+    float peak = 0;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < 3*w; ++x) {
+            const double v = linear[std::size_t(h-1-y)*3*w+x];
+            check(std::isfinite(v) && v >= 0, "saved PFM linear finite pixel");
+            peak = std::max(peak, static_cast<float>(v));
+            const double mapped = v/(v+std::exp2(-ticket.exposure));
+            const double encoded = mapped <= 0.0031308 ? 12.92*mapped : 1.055*std::pow(mapped,1/2.4)-0.055;
+            const int diff = std::abs(int(std::lround(255*encoded)) - int(rgb[std::size_t(y)*(1+3*w)+1+x]));
+            max_error = std::max(max_error,diff);
+        }
+    }
+    check(peak > 1 && max_error <= 1, "saved PNG disagrees with independently transformed linear HDR");
+    return @{@"generation":@(ticket.inflight_generation), @"spp":@(ticket.inflight_spp),
+        @"width":@(w), @"height":@(h), @"peak_hdr":@(peak), @"max_png_code_error":@(max_error),
+        @"png":@"lifecycle-save.png", @"pfm":@"lifecycle-save.pfm", @"metadata":@"lifecycle-save.json"};
+}
+} // namespace
+
+struct LifecycleChecks::Impl {
+    enum class Step { Warm, Holding, Latest, Roughness, Pausing, Paused, Resumed, Minimizing,
+                      Hidden, Restored, Resized, Saving, ReadyToClose, Closing };
+    Step step = Step::Warm;
+    fs::path dir;
+    Clock::time_point start = Clock::now(), since = start;
+    State first{}, baseline{}, ticket{};
+    std::uint64_t latest_request{}, max_pixels{};
+    bool hold = false;
+    NSMutableArray* events = [NSMutableArray new];
+    NSDictionary* saved = nil;
+    NSDictionary* wheel_event = nil;
+    std::string failure;
+    explicit Impl(fs::path d) : dir(std::move(d)) { fs::create_directories(dir); }
+
+    void event(NSString* name, const State& s) {
+        [events addObject:@{@"event":name, @"seconds":@(std::chrono::duration<double>(Clock::now()-start).count()),
+            @"request":@(s.request), @"film":@(s.film_generation), @"published":@(s.published_generation),
+            @"spp":@(s.spp), @"inflight_generation":@(s.inflight_generation), @"inflight_end_spp":@(s.inflight_spp),
+            @"inflight_gpu_completed":@(s.inflight_gpu_completed), @"submissions":@(s.submissions),
+            @"completions":@(s.completions), @"stale_drops":@(s.stale_drops), @"film_allocations":@(s.film_allocations),
+            @"live_films":@(s.live_films), @"inflight":@(s.inflight), @"film_bytes":@(s.film_bytes),
+            @"size":@[@(s.width),@(s.height)], @"paused":@(s.paused), @"exposure":@(s.exposure),
+            @"scene":ns(s.settings.scene), @"estimator":@(int(s.settings.integrator)),
+            @"roughness":@(s.settings.galleryRoughness), @"yaw":@(s.settings.yaw), @"pitch":@(s.settings.pitch),
+            @"zoom":@(s.settings.zoom)}];
+    }
+    void report(const State& s, bool passed) {
+        json_file(dir / "mt4-lifecycle.json", @{@"source_sha":@PT_SHA, @"configuration":@PT_CONFIG, @"backend":@"metal",
+            @"passed":@(passed), @"error":ns(failure), @"events":events, @"saved":saved ?: @{},
+            @"wheel_event":wheel_event ?: @{},
+            @"max_inflight":@(s.max_inflight), @"max_live_films":@(s.max_live_films),
+            @"max_film_bytes":@(s.max_film_bytes), @"max_observed_pixels":@(max_pixels),
+            @"final_live_films":@(s.live_films), @"final_inflight":@(s.inflight),
+            @"submissions":@(s.submissions), @"completions":@(s.completions),
+            @"stale_drops":@(s.stale_drops), @"owner_acceptance":@"Pending"});
+    }
+
+    void tick(NSWindow* window, MTKView* view, NSPanel* panel, const State& s) {
+        const auto now = Clock::now();
+        check(now-start < std::chrono::seconds(110), "timeout in step "+std::to_string(static_cast<int>(step)));
+        max_pixels = std::max(max_pixels, std::uint64_t(std::max(0,s.width))*std::max(0,s.height));
+        check(s.inflight <= 1 && s.live_films <= 1 && s.max_inflight <= 1 && s.max_live_films <= 1,
+              "more than one trace or generation alive");
+        const bool active = s.inflight_spp && s.inflight_generation == s.request;
+        const bool published = s.spp && s.published_generation == s.request && s.film_generation == s.request;
+        switch (step) {
+        case Step::Warm:
+            if (!published || !active) return;
+            first = s;
+            event(@"old_generation_trace_committed",s);
+            hold = true;
+            choose(panel,@"pt.scene",@"Gallery");
+            slide(panel,@"pt.roughness",0.54);
+            choose(panel,@"pt.estimator",@"NEE");
+            choose(panel,@"pt.scene",@"Lab");
+            choose(panel,@"pt.scene",@"Gallery");
+            choose(panel,@"pt.estimator",@"MIS");
+            wheel_event = orbit_and_zoom(window,view);
+            check([wheel_event[@"scrolling_delta_y"] doubleValue] != 0, "synthesized NSEvent reports zero scrollingDeltaY");
+            step = Step::Holding;
+            return;
+        case Step::Holding:
+            check(s.request > first.request + 2 && s.inflight_generation == first.inflight_generation &&
+                  s.completions == first.completions && s.film_allocations == first.film_allocations,
+                  "edits failed to coalesce behind retained old receipt");
+            check(s.settings.scene == "gallery" && s.settings.integrator == Integrator::Mis &&
+                  std::abs(s.settings.yaw) > 0 && std::abs(s.settings.pitch) > 0 && std::abs(s.settings.zoom-1) > 0,
+                  "native controls, orbit or scroll did not reach latest settings");
+            if (!s.inflight_gpu_completed) return;
+            event(@"old_gpu_completed_receipt_withheld_after_native_edits",s);
+            latest_request = s.request;
+            hold = false;
+            step = Step::Latest;
+            return;
+        case Step::Latest:
+            if (!published || !active) return;
+            check(s.request == latest_request && s.stale_drops > first.stale_drops &&
+                  s.film_allocations == first.film_allocations+1, "intermediate Film allocated or stale completion accepted");
+            event(@"latest_edit_published",s);
+            baseline = s;
+            slide(panel,@"pt.roughness",0.62);
+            step = Step::Roughness;
+            return;
+        case Step::Roughness:
+            if (!published || !active || s.request == baseline.request) return;
+            check(std::abs(s.settings.galleryRoughness-0.62)<1e-6 && s.film_allocations == baseline.film_allocations+1,
+                  "GGX roughness did not replace Film");
+            event(@"roughness_new_generation",s);
+            click(panel,@"pt.pause");
+            step = Step::Pausing;
+            return;
+        case Step::Pausing:
+            if (!s.paused || s.inflight || !published) return;
+            baseline = s;
+            slide(panel,@"pt.exposure",0.75);
+            since = now;
+            step = Step::Paused;
+            return;
+        case Step::Paused:
+            check(s.paused && s.request == baseline.request && s.spp == baseline.spp &&
+                  s.submissions == baseline.submissions && std::abs(s.exposure-0.75)<1e-6,
+                  "exposure or pause changed the accumulation boundary");
+            if (now-since < std::chrono::milliseconds(300)) return;
+            event(@"pause_and_exposure_stable",s);
+            click(panel,@"pt.pause");
+            step = Step::Resumed;
+            return;
+        case Step::Resumed:
+            if (!published || s.paused || s.spp <= baseline.spp) return;
+            check(s.request == baseline.request, "resume reset generation");
+            event(@"resumed_same_film",s);
+            [window miniaturize:nil];
+            step = Step::Minimizing;
+            return;
+        case Step::Minimizing:
+            if (!window.miniaturized || s.inflight) return;
+            baseline = s;
+            since = now;
+            step = Step::Hidden;
+            return;
+        case Step::Hidden:
+            check(window.miniaturized && s.submissions == baseline.submissions && s.spp == baseline.spp,
+                  "miniaturized window continued sampling");
+            if (now-since < std::chrono::milliseconds(300)) return;
+            event(@"miniaturized_submissions_stopped",s);
+            [window deminiaturize:nil];
+            [window makeKeyAndOrderFront:nil];
+            step = Step::Restored;
+            return;
+        case Step::Restored: {
+            if (window.miniaturized || !active || !published || s.submissions == baseline.submissions) return;
+            event(@"restored_sampling",s);
+            baseline = s;
+            const auto size = window.contentView.bounds.size;
+            [window setContentSize:NSMakeSize(size.width+41,size.height+29)];
+            step = Step::Resized;
+            return;
+        }
+        case Step::Resized:
+            if (!active || !published || s.request == baseline.request || s.inflight_gpu_completed) return;
+            check(s.width != baseline.width && s.height != baseline.height &&
+                  s.width == int(view.drawableSize.width) && s.height == int(view.drawableSize.height),
+                  "resized Film does not match drawable pixels");
+            ticket = s;
+            event(@"save_clicked_during_active_new_generation",s);
+            click(panel,@"pt.save");
+            step = Step::Saving;
+            return;
+        case Step::Saving:
+            if (!fs::is_regular_file(dir/"lifecycle-save.json")) return;
+            saved = verify_saved(dir,ticket);
+            event(@"verified_export_identity_and_linear_pixels",s);
+            step = Step::ReadyToClose;
+            return;
+        case Step::ReadyToClose:
+            if (!active || s.inflight_gpu_completed) return;
+            event(@"close_requested_with_trace_in_flight",s);
+            baseline = s;
+            step = Step::Closing;
+            [window performClose:nil];
+            return;
+        case Step::Closing:
+            return;
+        }
+    }
+};
+
+LifecycleChecks::LifecycleChecks(fs::path dir) : impl_(std::make_unique<Impl>(std::move(dir))) {}
+LifecycleChecks::~LifecycleChecks() = default;
+bool LifecycleChecks::hold_receipts() const { return impl_->hold; }
+void LifecycleChecks::tick(NSWindow* window, MTKView* view, NSPanel* panel, const State& s) {
+    try { impl_->tick(window,view,panel,s); }
+    catch (const std::exception& e) {
+        impl_->failure = e.what();
+        impl_->event(@"failed",s);
+        impl_->report(s,false);
+        throw;
+    }
+}
+void LifecycleChecks::finish(const State& s) {
+    try {
+        check(impl_->step == Impl::Step::Closing && impl_->saved, "window closed before save/close checks completed");
+        check(s.submissions == impl_->baseline.submissions && s.completions == s.submissions &&
+              !s.inflight && !s.live_films && !s.film_bytes, "close did not drain owned work and release Film");
+        check(s.max_live_films==1 && s.max_inflight==1 && s.max_film_bytes <= impl_->max_pixels*20+16,
+              "peak live Film storage/trace count exceeds observed drawable bound");
+        impl_->event(@"closed_drained_released",s);
+        impl_->report(s,true);
+    } catch (const std::exception& e) {
+        if (impl_->failure.empty()) impl_->failure=e.what();
+        impl_->event(@"incomplete_teardown",s);
+        impl_->report(s,false);
+        throw;
+    }
+}
+} // namespace pt::metal

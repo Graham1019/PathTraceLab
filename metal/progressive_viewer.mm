@@ -2,6 +2,9 @@
 #include "path_film.hpp"
 #include "pt_version.hpp"
 #include "window_receipt.hpp"
+#include "interaction.hpp"
+#include "lifecycle_checks.hpp"
+#include "metal_output.hpp"
 
 #import <AppKit/AppKit.h>
 #import <MetalKit/MetalKit.h>
@@ -12,6 +15,10 @@
 #include <atomic>
 #include <chrono>
 #include <iostream>
+#include <fstream>
+#include <future>
+#include <optional>
+#include <cmath>
 #include <memory>
 #include <stdexcept>
 
@@ -31,7 +38,10 @@ struct Receipt {
 
 struct Work {
     uint64_t generation;
-    uint32_t spp;
+    uint32_t first, spp;
+    bool trace = false, presentedToLayer = false;
+    double exposure = 0;
+    id<CAMetalDrawable> drawable;
     id<MTLCommandBuffer> command;
     id<MTLBuffer> status, pixels;
     NSUInteger stride = 0;
@@ -39,34 +49,96 @@ struct Work {
     Clock::time_point sent;
 };
 
+struct Export {
+    std::filesystem::path path;
+    RenderSettings settings;
+    uint64_t generation;
+    uint32_t spp;
+    double exposure;
+};
+
 struct Viewer {
     Context context;
-    Scene scene = makeScene("cornell");
     RenderSettings settings;
     id<MTLRenderPipelineState> display;
-    NSURL *evidence = nil;
+    NSURL *evidence = nil; // MT2 framebuffer calibration only
+    NSPanel *controls = nil;
+    __weak NSWindow *window = nil;
+    __weak NSView *cover = nil;
     std::unique_ptr<PathFilm> film;
     std::unique_ptr<Work> work;
-    uint64_t generation = 0;
+    std::unique_ptr<LifecycleChecks> lifecycle;
+    std::filesystem::path lifecycleDir;
+    uint64_t request = 1, generation = 0, published = 0, stale = 0, allocations = 0;
+    uint64_t completions = 0, maxLive = 0, maxFlight = 0, maxBytes = 0;
     uint32_t spp = 0, submissions = 0;
     std::array<uint32_t,4> errors{};
-    bool paused = false, closing = false, passed = false;
+    bool paused = false, closing = false, passed = false, displayDirty = true;
+    bool diagnostics = false;
     double exposure = 0;
-    std::string failure;
+    std::string failure, message;
+    std::ofstream eventLog;
+    std::optional<Export> saving;
+    std::future<PathSnapshot> reading;
+    std::future<void> writing;
     enum class Test { Start, Pausing, Resumed } test = Test::Start;
     uint32_t pausedSpp = 0, pausedSubmissions = 0, pauseTicks = 0;
     Clock::time_point pauseStart;
 
-    void title(NSWindow *window) const {
-        if (!film) return;
-        window.title = [NSString stringWithFormat:@"Metal · %@ · Cornell · G%llu · %u spp · %d×%d · nonfinite %u%@",
-                        context.device.name, (unsigned long long)generation, spp, film->width(), film->height(), errors[2],
-                        paused ? @" · Paused" : @""];
+    void log(const char *event, uint64_t gen, uint32_t first=0, uint32_t end=0) {
+        if (!diagnostics) return;
+        std::ostream &stream = eventLog.is_open() ? static_cast<std::ostream&>(eventLog) : std::clog;
+        stream << "{\"event\":\"" << event << "\",\"request\":" << request
+               << ",\"generation\":" << gen << ",\"published_generation\":" << published
+               << ",\"sample_first\":" << first << ",\"sample_end\":" << end
+               << ",\"stale_drops\":" << stale << "}\n";
+        stream.flush();
+        if (!stream.good() && failure.empty()) failure="could not write Metal diagnostic event log";
     }
 
-    void togglePause(NSWindow *window) {
-        paused = !paused;
+    void title(NSWindow *owner) const {
+        NSString *label = [NSString stringWithFormat:@"PathTraceLab · Metal · %@ · %@ · G%llu · %u spp · %d×%d · nonfinite %u%@",
+            context.device.name, @(settings.scene.c_str()), (unsigned long long)request, spp,
+            settings.width, settings.height, errors[2], paused ? @" · Paused" : @""];
+        owner.title=label;
+        if (controls) update_controls(controls,settings,exposure,paused,
+            [NSString stringWithFormat:@"%u spp · G%llu%@%@",spp,(unsigned long long)request,
+             message.empty() ? @"" : @" · ",@(message.c_str())]);
+    }
+
+    void invalidate(const char *reason) {
+        ++request;
+        spp=0;
+        displayDirty=true;
+        cover.hidden=NO;
+        log(reason,request);
         title(window);
+    }
+
+    void size(CGSize size) {
+        int w=int(std::max(CGFloat(0),size.width)), h=int(std::max(CGFloat(0),size.height));
+        if (!w || !h || (w==settings.width && h==settings.height)) return;
+        settings.width=w; settings.height=h;
+        invalidate("drawable-size");
+    }
+
+    void togglePause(NSWindow *owner) {
+        paused=!paused;
+        log(paused ? "pause" : "resume",request,spp,spp);
+        title(owner);
+    }
+
+    void orbit(double dx,double dy) {
+        if (!dx && !dy) return;
+        settings.yaw=std::remainder(settings.yaw-dx*0.007,6.283185307179586);
+        settings.pitch=std::clamp(settings.pitch+dy*0.007,-1.35,1.35);
+        invalidate("orbit");
+    }
+    void zoom(double delta) {
+        double distance=std::clamp(settings.zoom*std::pow(0.88,delta),0.3,3.0);
+        if (distance==settings.zoom) return;
+        settings.zoom=distance;
+        invalidate("zoom");
     }
 };
 
@@ -106,32 +178,41 @@ bool same_size(const PathFilm &film, CGSize size) {
 }
 
 void submit(Viewer &v, MTKView *view) {
-    if (v.work || v.paused || v.closing || !view.window.visible || view.window.miniaturized ||
+    if (v.work || v.reading.valid() || v.closing || !view.window.visible || view.window.miniaturized ||
         view.drawableSize.width <= 0 || view.drawableSize.height <= 0) return;
-    MTLRenderPassDescriptor *pass = view.currentRenderPassDescriptor;
-    id<CAMetalDrawable> drawable = view.currentDrawable;
+    MTLRenderPassDescriptor *pass=view.currentRenderPassDescriptor;
+    id<CAMetalDrawable> drawable=view.currentDrawable;
     if (!pass || !drawable) return;
-    const NSUInteger w = drawable.texture.width, h = drawable.texture.height;
+    const NSUInteger w=drawable.texture.width, h=drawable.texture.height;
     if (!w || !h) return;
     require(w<=16384 && h<=16384 && w*h<=16777216,"drawable exceeds supported Film dimensions");
-    if (!v.film || v.film->width()!=int(w) || v.film->height()!=int(h)) {
-        // All prior commands have completed. Resize events never allocate intermediate generations.
+    v.size(CGSizeMake(w,h));
+    if (!v.film || v.generation!=v.request) {
+        // No GPU commands or save readbacks can reference a discarded generation here.
         v.film.reset();
-        v.spp = 0;
-        v.settings.width = int(w);
-        v.settings.height = int(h);
-        v.film = std::make_unique<PathFilm>(v.context,v.scene,v.settings,++v.generation);
+        auto scene=makeScene(v.settings.scene,v.settings.galleryRoughness);
+        scene.camera=orbitCamera(scene.camera,v.settings);
+        v.film=std::make_unique<PathFilm>(v.context,scene,v.settings,v.request);
+        v.generation=v.request;
+        ++v.allocations;
+        v.maxLive=std::max(v.maxLive,uint64_t(bool(v.film)));
+        v.maxBytes=std::max(v.maxBytes,uint64_t(v.film->storage_bytes()));
+        v.log("allocate",v.generation);
     }
-    const uint32_t first = v.film->submitted_spp(), target = uint32_t(v.settings.spp);
-    if (first >= target) return;
-    const uint32_t batch = std::min(v.evidence ? 4u : 1u,target-first);
-    auto work = std::make_unique<Work>();
-    work->generation = v.generation;
-    work->spp = first+batch;
-    work->command = [v.context.queue commandBuffer];
+    const uint32_t first=v.film->submitted_spp(), target=uint32_t(v.settings.spp);
+    uint32_t batch=!v.paused && first<target ? std::min(v.evidence?4u:1u,target-first) : 0u;
+    if (!batch && !v.displayDirty) return;
+    auto work=std::make_unique<Work>();
+    work->generation=v.generation;
+    work->first=first;
+    work->spp=first+batch;
+    work->trace=batch!=0;
+    work->exposure=v.exposure;
+    work->drawable=drawable;
+    work->command=[v.context.queue commandBuffer];
     require(work->command != nil,"create trace/display command");
-    work->command.label = @"progressive trace → display → status";
-    v.film->encode_trace(work->command,first,batch);
+    work->command.label=@"progressive trace → display → status";
+    if (batch) v.film->encode_trace(work->command,first,batch);
     auto render = [work->command renderCommandEncoderWithDescriptor:pass];
     require(render != nil,"create Film display encoder");
     [render setRenderPipelineState:v.display];
@@ -140,11 +221,14 @@ void submit(Viewer &v, MTKView *view) {
     [render endEncoding];
     work->status = v.film->encode_error_status(work->command);
     if (v.evidence && work->spp == target) capture_drawable(v,*work,drawable);
-    [work->command presentDrawable:drawable];
+    // Present only after completion and the main-thread identity check in poll().
     work->sent = Clock::now();
     [work->command commit];
-    ++v.submissions;
-    v.work = std::move(work);
+    v.log(work->trace ? "submit" : "display",work->generation,first,work->spp);
+    if (work->trace) ++v.submissions;
+    v.work=std::move(work);
+    v.maxFlight=std::max(v.maxFlight,uint64_t(bool(v.work)));
+    v.displayDirty=false;
 }
 
 void save_bytes(NSData *bytes, NSURL *dir, NSString *name) {
@@ -204,7 +288,65 @@ void verify_final(Viewer &v, MTKView *view, Work &work) {
     v.passed=true;
 }
 
-void poll(Viewer &v, MTKView *view) {
+void request_export(Viewer &v,const std::filesystem::path &path) {
+    if (v.saving || v.writing.valid()) {
+        v.message="Save in progress"; v.title(v.window); return;
+    }
+    if (v.paused && (!v.film || v.generation!=v.request || v.film->submitted_spp()==0)) {
+        v.message="No samples to save. Resume sampling first.";
+        v.log("save-no-samples",v.request); v.title(v.window); return;
+    }
+    uint32_t boundary=1;
+    if (v.film && v.generation==v.request) boundary=std::max(1u,v.film->submitted_spp());
+    v.saving=Export{path,v.settings,v.request,boundary,v.exposure};
+    v.message="Saving G"+std::to_string(v.request)+" at "+std::to_string(boundary)+" spp";
+    v.log("save-request",v.request,0,boundary);
+    v.title(v.window);
+}
+
+void advance_export(Viewer &v,bool drain=false) {
+    using namespace std::chrono_literals;
+    if (v.writing.valid() && (drain || v.writing.wait_for(0s)==std::future_status::ready)) {
+        v.writing.get();
+        v.message="Saved "+v.saving->path.filename().string();
+        v.log("save-written",v.saving->generation,0,v.saving->spp);
+        v.saving.reset();
+        v.title(v.window);
+    }
+    if (!v.saving || v.writing.valid()) return;
+    if (!v.reading.valid()) {
+        if (v.work) return;
+        auto &job=*v.saving;
+        if (!v.film || v.generation!=job.generation || v.film->submitted_spp()!=job.spp) {
+            if (v.request!=job.generation || v.paused || drain) {
+                v.message=v.paused ? "No samples to save. Resume sampling first." :
+                                     "Save canceled before requested sample boundary";
+                v.log("save-canceled",job.generation,0,job.spp);
+                v.saving.reset(); v.title(v.window);
+            }
+            return;
+        }
+        // Main-thread submit/reallocation stays suspended until the worker has copied an
+        // immutable snapshot. Old Film ownership survives even when input replaces the request.
+        PathFilm *film=v.film.get();
+        v.reading=std::async(std::launch::async,[film] { @autoreleasepool { return film->snapshot(); } });
+    }
+    if (!drain && v.reading.wait_for(0s)!=std::future_status::ready) return;
+    auto snapshot=v.reading.get();
+    Export job=*v.saving;
+    require(snapshot.generation==job.generation && snapshot.spp==job.spp,"saved Film identity mismatch");
+    auto fields=film_metadata(v.context,job.settings,snapshot,job.exposure);
+    fields[@"request"]=@(job.generation);
+    fields[@"sample_first"]=@0;
+    fields[@"sample_end"]=@(job.spp);
+    v.writing=std::async(std::launch::async,[snapshot=std::move(snapshot),job,fields]() {
+        @autoreleasepool { save_snapshot(snapshot,job.path,fields,job.exposure); }
+    });
+    v.log("save-copied",job.generation,0,job.spp);
+    if (drain) advance_export(v,true);
+}
+
+void poll(Viewer &v, MTKView *view,bool drain=false) {
     if (!v.work) return;
     Work &work=*v.work;
     if (work.command.status==MTLCommandBufferStatusError)
@@ -216,9 +358,20 @@ void poll(Viewer &v, MTKView *view) {
     if (errors[0]||errors[1]||errors[2]||errors[3])
         throw std::runtime_error("Metal trace diagnostics index/stack/nonfinite/count = "+
             std::to_string(errors[0])+"/"+std::to_string(errors[1])+"/"+std::to_string(errors[2])+"/"+std::to_string(errors[3]));
-    if (!same_size(*v.film,view.drawableSize) || work.generation!=v.generation) {
+    if (!drain && v.lifecycle && v.lifecycle->hold_receipts()) return;
+    if (work.generation!=v.request || !same_size(*v.film,view.drawableSize) || drain) {
+        if (work.trace) ++v.completions;
+        if (work.generation!=v.request || !same_size(*v.film,view.drawableSize)) {
+            ++v.stale;
+            v.log("reject-stale",work.generation,work.first,work.spp);
+        } else v.log("drain",work.generation,work.first,work.spp);
         v.work.reset();
         return;
+    }
+    if (!work.presentedToLayer) {
+        [work.drawable present];
+        work.presentedToLayer=true;
+        v.cover.hidden=YES;
     }
     if (work.pixels) {
         if (!work.presented->called.load()) return;
@@ -227,6 +380,9 @@ void poll(Viewer &v, MTKView *view) {
         verify_final(v,view,work);
     }
     v.spp=work.spp;
+    v.published=work.generation;
+    if (work.trace) ++v.completions;
+    v.log(work.trace ? "complete" : "display-complete",work.generation,work.first,work.spp);
     v.work.reset();
     v.title(view.window);
     if (v.evidence && v.test==Viewer::Test::Start && v.spp>=8) {
@@ -251,19 +407,115 @@ void verify_pause(Viewer &v, NSWindow *window) {
     v.togglePause(window);
     v.test=Viewer::Test::Resumed;
 }
+LifecycleState lifecycle_state(const Viewer &v) {
+    LifecycleState s;
+    s.request=v.request; s.film_generation=v.film ? v.generation : 0; s.published_generation=v.published;
+    bool trace=v.work && v.work->trace;
+    s.inflight_generation=trace ? v.work->generation : 0;
+    s.inflight_spp=trace ? v.work->spp : 0;
+    s.inflight_gpu_completed=trace && v.work->command.status==MTLCommandBufferStatusCompleted;
+    s.submissions=v.submissions; s.completions=v.completions; s.stale_drops=v.stale;
+    s.film_allocations=v.allocations; s.live_films=uint64_t(bool(v.film)); s.max_live_films=v.maxLive;
+    s.inflight=uint64_t(trace); s.max_inflight=v.maxFlight; s.spp=v.spp;
+    s.film_bytes=v.film ? v.film->storage_bytes() : 0; s.max_film_bytes=v.maxBytes;
+    s.width=v.film ? v.film->width() : 0; s.height=v.film ? v.film->height() : 0;
+    s.settings=v.settings; s.exposure=v.exposure; s.paused=v.paused;
+    return s;
+}
+
+void export_action(const std::shared_ptr<Viewer> &v) {
+    if (v->lifecycle) {
+        request_export(*v,v->lifecycleDir/"lifecycle-save.png");
+        return;
+    }
+    std::weak_ptr<Viewer> weak=v;
+    choose_save_url(v->window,[weak](NSURL *url) {
+        if (auto owner=weak.lock(); owner && !owner->closing && url)
+            request_export(*owner,std::filesystem::path(url.fileSystemRepresentation));
+    });
+}
+
+InteractionActions make_actions(const std::shared_ptr<Viewer> &v) {
+    InteractionActions a;
+    std::weak_ptr<Viewer> weak=v;
+    a.scene=[weak](const std::string &name) {
+        auto v=weak.lock();
+        if (!v || name==v->settings.scene) return;
+        v->settings.scene=name; v->settings.yaw=v->settings.pitch=0; v->settings.zoom=1;
+        v->invalidate("scene");
+    };
+    a.estimator=[weak](Integrator value) {
+        if (auto v=weak.lock(); v && value!=v->settings.integrator) {
+            v->settings.integrator=value; v->invalidate("estimator");
+        }
+    };
+    a.accel=[weak](Accel value) {
+        if (auto v=weak.lock(); v && value!=v->settings.accel) {
+            v->settings.accel=value; v->invalidate("acceleration");
+        }
+    };
+    a.roughness=[weak](double value) {
+        if (auto v=weak.lock(); v && value!=v->settings.galleryRoughness) {
+            v->settings.galleryRoughness=value; v->invalidate("roughness");
+        }
+    };
+    a.exposure=[weak](double ev) {
+        auto v=weak.lock();
+        if (!v || ev==v->exposure) return;
+        v->exposure=ev; v->displayDirty=true; v->log("exposure",v->request,v->spp,v->spp); v->title(v->window);
+    };
+    a.pause=[weak] { if (auto v=weak.lock()) v->togglePause(v->window); };
+    a.reset=[weak] { if (auto v=weak.lock()) v->invalidate("reset"); };
+    a.save=[weak] { if (auto v=weak.lock()) export_action(v); };
+    return a;
+}
+
+void service_export(Viewer &v,bool drain=false) {
+    try { advance_export(v,drain); }
+    catch (const std::exception &error) {
+        v.saving.reset(); v.message=std::string("Save failed: ")+error.what(); v.title(v.window);
+        if (v.lifecycle) throw;
+    }
+}
 } // namespace
 
 @interface PTFilmView : MTKView {
 @public
     std::shared_ptr<Viewer> owner;
+    NSPoint lastDrag;
+    BOOL dragging;
 }
 @end
 @implementation PTFilmView
 - (BOOL)acceptsFirstResponder { return YES; }
 - (void)keyDown:(NSEvent *)event {
-    if ([event.charactersIgnoringModifiers isEqualToString:@" "] && !event.isARepeat) owner->togglePause(self.window);
+    NSString *key=event.charactersIgnoringModifiers.lowercaseString;
+    if (event.isARepeat) return;
+    if ([key isEqualToString:@" "]) owner->togglePause(self.window);
+    else if ([key isEqualToString:@"r"]) owner->invalidate("reset");
+    else if ([key isEqualToString:@"s"]) export_action(owner);
     else [super keyDown:event];
 }
+- (void)mouseDown:(NSEvent *)event {
+    [self.window makeFirstResponder:self];
+    dragging=YES; lastDrag=event.locationInWindow;
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (!dragging) return;
+    NSPoint p=event.locationInWindow;
+    owner->orbit(p.x-lastDrag.x,lastDrag.y-p.y); lastDrag=p;
+}
+- (void)mouseUp:(NSEvent *)event { dragging=NO; }
+- (void)scrollWheel:(NSEvent *)event {
+    owner->zoom(event.scrollingDeltaY/(event.hasPreciseScrollingDeltas ? 12.0 : 1.0));
+}
+@end
+
+// Hide obsolete content during an input burst without intercepting subsequent user input.
+@interface PTFilmCover : NSView
+@end
+@implementation PTFilmCover
+- (NSView *)hitTest:(NSPoint)point { return nil; }
 @end
 
 @interface PTFilmWindowDelegate : NSObject<MTKViewDelegate,NSWindowDelegate> {
@@ -272,18 +524,36 @@ void verify_pause(Viewer &v, NSWindow *window) {
 }
 @end
 @implementation PTFilmWindowDelegate
-- (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {}
+- (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size { owner->size(size); }
 - (void)drawInMTKView:(MTKView *)view {
     try { submit(*owner,view); } catch (const std::exception &error) { owner->failure=error.what(); }
 }
 - (void)windowWillClose:(NSNotification *)note { owner->closing=true; }
+- (void)windowDidDeminiaturize:(NSNotification *)note { owner->displayDirty=true; }
 @end
 
-int run_progressive_viewer(const std::string& shader,const std::filesystem::path& test_dir) {
+int run_progressive_viewer(const std::string& shader,const std::filesystem::path& test_dir,
+                           const std::filesystem::path& lifecycle_dir,bool diagnostics) {
     auto v=std::make_shared<Viewer>();
+    // AppKit may extend view ownership beyond this function's stack. Close the
+    // evidence file on every return/throw, independent of the controller's ARC lifetime.
+    struct CloseEventLog {
+        std::ofstream& stream;
+        ~CloseEventLog() { if (stream.is_open()) stream.close(); }
+    } closeEventLog{v->eventLog};
     v->context=pt::metal::open_context(shader);
     v->display=display_pipeline(v->context);
-    v->settings.integrator=pt::Integrator::Bsdf;
+    require(test_dir.empty() || lifecycle_dir.empty(),"select a single viewer self-test");
+    v->settings.integrator=test_dir.empty() ? pt::Integrator::Mis : pt::Integrator::Bsdf;
+    v->settings.width=v->settings.height=0;
+    v->diagnostics=diagnostics || !lifecycle_dir.empty();
+    if (!lifecycle_dir.empty()) {
+        std::filesystem::create_directories(lifecycle_dir);
+        v->lifecycleDir=lifecycle_dir;
+        v->lifecycle=std::make_unique<pt::metal::LifecycleChecks>(lifecycle_dir);
+        v->eventLog.open(lifecycle_dir/"metal-events.jsonl");
+        require(v->eventLog.good(),"cannot create lifecycle diagnostic log");
+    }
     v->settings.spp=test_dir.empty()?4096:96;
     if (!test_dir.empty()) {
         std::filesystem::create_directories(test_dir);
@@ -294,10 +564,12 @@ int run_progressive_viewer(const std::string& shader,const std::filesystem::path
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     __attribute__((objc_precise_lifetime)) PTFilmWindowDelegate *delegate=[PTFilmWindowDelegate new];
     delegate->owner=v;
-    NSRect rect=v->evidence?NSMakeRect(0,0,265,145):NSMakeRect(0,0,620,380);
+    NSRect rect=v->evidence ? NSMakeRect(0,0,265,145) :
+        (v->lifecycle ? NSMakeRect(0,0,360,240) : NSMakeRect(0,0,620,380));
     NSWindow *window=[[NSWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled|
         NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable
         backing:NSBackingStoreBuffered defer:NO];
+    v->window=window;
     window.releasedWhenClosed=NO;
     window.delegate=delegate;
     window.title=[NSString stringWithFormat:@"PathTraceLab · Metal · %@ · Cornell",v->context.device.name];
@@ -310,7 +582,16 @@ int run_progressive_viewer(const std::string& shader,const std::filesystem::path
     view.paused=YES;
     view.enableSetNeedsDisplay=NO;
     view.delegate=delegate;
-    window.contentView=view;
+    NSView *container=[[NSView alloc] initWithFrame:rect];
+    window.contentView=container;
+    view.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
+    [container addSubview:view];
+    PTFilmCover *cover=[[PTFilmCover alloc] initWithFrame:rect];
+    cover.wantsLayer=YES;
+    cover.layer.backgroundColor=NSColor.blackColor.CGColor;
+    cover.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
+    [container addSubview:cover];
+    v->cover=cover;
     [window makeFirstResponder:view];
     NSMenu *menu=[NSMenu new];
     NSMenuItem *appItem=[NSMenuItem new];
@@ -320,6 +601,7 @@ int run_progressive_viewer(const std::string& shader,const std::filesystem::path
     quit.target=window;
     NSApp.mainMenu=menu;
     [window center];
+    if (!v->evidence) v->controls=pt::metal::make_controls(window,v->settings,v->exposure,make_actions(v));
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSApp activate];
         [window makeKeyAndOrderFront:nil];
@@ -330,14 +612,17 @@ int run_progressive_viewer(const std::string& shader,const std::filesystem::path
     NSTimer *ticker=[NSTimer timerWithTimeInterval:1.0/30.0 repeats:YES block:^(NSTimer *timer) {
         try {
             poll(*v,view);
+            service_export(*v);
             verify_pause(*v,window);
             bool visible=window.visible && !window.miniaturized &&
                 (!v->submissions || (window.occlusionState & NSWindowOcclusionStateVisible));
-            bool needsSamples=!v->film || !same_size(*v->film,view.drawableSize) || v->spp<uint32_t(v->settings.spp);
-            if (visible && needsSamples && !v->paused && !v->work && !v->closing && !v->passed && v->failure.empty())
-                [view draw];
+            bool needsSamples=!v->paused && v->spp<uint32_t(v->settings.spp);
+            if (visible && (needsSamples || v->displayDirty) && !v->work && !v->reading.valid() &&
+                !v->closing && !v->passed && v->failure.empty()) [view draw];
+            if (v->lifecycle && !v->closing)
+                v->lifecycle->tick(window,view,v->controls,lifecycle_state(*v));
         } catch (const std::exception &error) { v->failure=error.what(); }
-        if (v->evidence && Clock::now()>deadline && !v->passed && v->failure.empty())
+        if ((v->evidence || v->lifecycle) && Clock::now()>deadline && !v->passed && v->failure.empty())
             v->failure="progressive self-test timed out at "+std::to_string(v->spp)+" spp";
         if (v->passed || v->closing || !v->failure.empty()) {
             [timer invalidate];
@@ -350,9 +635,26 @@ int run_progressive_viewer(const std::string& shader,const std::filesystem::path
     [NSApp run];
     [ticker invalidate];
     view.delegate=nil;
-    if (v->work) [v->work->command waitUntilCompleted];
+    v->closing=true;
+    if (v->controls) {
+        pt::metal::close_controls(v->controls);
+        v->controls=nil;
+    }
+    if (v->work) {
+        [v->work->command waitUntilCompleted];
+        poll(*v,view,true);
+    }
+    service_export(*v,true);
+    v->film.reset();
+    v->log(v->failure.empty() ? "closed" : "failed",v->request);
     window.delegate=nil;
     [window close];
+    view->owner.reset();
+    delegate->owner.reset();
+    if (v->lifecycle && v->failure.empty()) {
+        try { v->lifecycle->finish(lifecycle_state(*v)); }
+        catch (...) { v->log("lifecycle-failed",v->request); throw; }
+    }
     if (!v->failure.empty()) throw std::runtime_error(v->failure);
     if (v->evidence && !v->passed) throw std::runtime_error("window closed before progressive verification");
     if (v->passed) std::cout<<"Progressive Cornell verified in "<<test_dir<<'\n';

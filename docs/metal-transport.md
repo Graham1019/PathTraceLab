@@ -13,3 +13,5 @@ python3 scripts/with_lab_lock.py gpu -- python3 tests/metal_scene_compare.py --c
 12 个固定输入对照 CPU double 的方向、f、连续 PDF、权重、delta 和 etaScale。四个种子的三个估计器对照独立双灯面积数值积分。三条定向光路分别检查灯选择 PMF、镜面后可见发射与闭合玻璃的 RR。在临时 shader 中分别制造一个错误，验证程序要求指定断言、数值诊断和退出码同时匹配，并在变体前后运行正常对照。
 
 全图与预选 ROI 使用 32×24、16 spp、深度 6、八个相同输入 seed。每个场景和估计器分别计算线性图像均值及选定区域的 RGB；按配对 seed 报告误差、标准误差、95% 区间与多重比较界限。保留全部 144 次 CPU/Metal 命令及 PFM 路径，固定输出位于本阶段证据清单。
+
+源码 `ff2495a959657d2e7b4b1d798b88cb51b0f4cc0c` 在 M5 Pro 运行全部 144 次渲染，三场景 × 三估计器 × 三个区域 × 三通道的 81 项比较均通过。局部路径分支可能因几何或 BSDF 的 binary32 计算而不同。独立双灯积分、固定输入和变体控制见 [输运数值](evidence/metal/mt3/transport.json)、[三个定向失败](evidence/metal/mt3/mutations.json) 与 [配对比较](evidence/metal/mt3/comparison.json)。每次命令、退出码、输出 SHA-256 及原始 PFM 位于 `artifacts/mt3-ff2495a/pairs/mt3-scenes-4rfst0f_/`。此处采用相同干净源码和 Release 优化模式的本机开发期 shader；包内离线库测试独立归档。

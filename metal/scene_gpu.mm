@@ -184,7 +184,12 @@ PackedScene pack_scene(const Scene& source, Accel tree_mode) {
     }
     s.materials.reserve(source.materials.size());
     for (const auto& m : source.materials) {
-        s.materials.push_back({packed(m.color, m.roughness), packed(m.emission, m.ior),
+        PtF4 color = packed(m.color, m.roughness);
+        // A double just below the CPU's delta cutoff can round exactly onto the
+        // continuous GPU lobe. Preserve the event measure at that single boundary.
+        if (m.type == MaterialType::Metal && isDelta(m) && color.w == 0.02f)
+            color.w = std::nextafter(color.w, 0.0f);
+        s.materials.push_back({color, packed(m.emission, m.ior),
                                {static_cast<U32>(m.type), 0, 0, 0}});
     }
     s.lights.reserve(source.lights.size());

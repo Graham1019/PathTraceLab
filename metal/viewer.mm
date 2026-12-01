@@ -410,8 +410,8 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         try {
             std::string shader, scene = "cornell", mode;
-            std::filesystem::path output, progressive_test;
-            bool pattern = false;
+            std::filesystem::path output, progressive_test, lifecycle_test;
+            bool pattern = false, diagnostics = false;
             for (int i = 1; i < argc; ++i) {
                 const std::string arg = argv[i];
                 if (arg == "--version" && argc == 2) {
@@ -419,10 +419,12 @@ int main(int argc, char **argv) {
                     return 0;
                 }
                 if (arg == "--help" && argc == 2) {
-                    std::cout << "pt_metal_viewer [--development-shader FILE] [--progressive-test DIR | --self-test DIR | --first-hit MODE --scene NAME]\n";
+                    std::cout << "pt_metal_viewer [--development-shader FILE] [--diagnostics] [--lifecycle-test DIR | --progressive-test DIR | --self-test DIR | --first-hit MODE --scene NAME]\n";
                     return 0;
                 }
                 if (arg == "--probe-window") pattern = true;
+                else if (arg == "--diagnostics") diagnostics = true;
+                else if (arg == "--lifecycle-test" && i + 1 < argc) lifecycle_test = argv[++i];
                 else if (arg == "--progressive-test" && i + 1 < argc) progressive_test = argv[++i];
                 else if (arg == "--self-test" && i + 1 < argc) output = argv[++i];
                 else if (arg == "--first-hit" && i + 1 < argc) mode = argv[++i];
@@ -431,10 +433,11 @@ int main(int argc, char **argv) {
                 else throw std::runtime_error("unknown or incomplete argument: " + arg);
             }
             if (!output.empty() || !mode.empty() || pattern) {
-                if (!progressive_test.empty()) throw std::invalid_argument("choose one window test");
+                if (!progressive_test.empty() || !lifecycle_test.empty()) throw std::invalid_argument("choose one window test");
                 return runWindow(shader, output, scene, mode);
             }
-            return run_progressive_viewer(shader, progressive_test);
+            if (!progressive_test.empty() && !lifecycle_test.empty()) throw std::invalid_argument("choose one window test");
+            return run_progressive_viewer(shader, progressive_test, lifecycle_test, diagnostics);
         } catch (const std::exception &error) {
             std::cerr << "pt_metal_viewer: " << error.what() << '\n';
             return 1;

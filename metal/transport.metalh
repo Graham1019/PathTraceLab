@@ -58,7 +58,11 @@ inline float3 pt_direct_light(constant PtSceneInfo &info, device const PtPrimiti
         pt_geometry_error(errors,0);
         return float3(0);
     }
-    float3 target=light.origin.xyz+light.u.xyz*u+light.v.xyz*v;
+    float3 du=light.u.xyz*u, dv=light.v.xyz*v;
+    float3 target=light.origin.xyz+du+dv;
+    bool3 constantAxis=(light.u.xyz==0.0f) & (light.v.xyz==0.0f);
+    float3 targetError=select((abs(light.origin.xyz)+abs(du)+abs(dv))*pt_float_allowance,
+                              float3(0.0f),constantAxis);
     float3 offset=target-hit.position.xyz;
     if (dot(offset,offset)==0.0f) return float3(0);
     float3 wi=normalize(offset);
@@ -67,7 +71,7 @@ inline float3 pt_direct_light(constant PtSceneInfo &info, device const PtPrimiti
     float pLight=pt_light_pdf(light,lightCount,offset,wi);
     if (!(pLight>0.0f)) return float3(0);
     PtRay segment;
-    if (!pt_shadow_ray(hit,target,light.normal.xyz,segment)) return float3(0);
+    if (!pt_shadow_ray(hit,target,targetError,light.normal.xyz,segment)) return float3(0);
     PtHit obstacle;
     if (pt_trace_geometry(info,primitives,nodes,indices,segment,useBvh,true,false,obstacle,errors)) return float3(0);
     float w=integrator==2u ? pt_power_weight(pLight,pt_bsdf_pdf(mat,n,wo,wi)) : 1.0f;

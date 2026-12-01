@@ -235,7 +235,8 @@ struct QueryResult {
 };
 
 QueryResult dispatch_queries(const Context& ctx, const GpuScene& gpu, const std::vector<PtRay>& rays,
-                             uint32_t accel, id<MTLComputePipelineState> state) {
+                             uint32_t accel, id<MTLComputePipelineState> state,
+                             std::array<uint32_t,3> initial = {}, std::array<uint32_t,3> expected = {}) {
     const uint32_t count = static_cast<uint32_t>(rays.size());
     auto padded = rays;
     padded.resize(rays.size()+32);
@@ -243,7 +244,7 @@ QueryResult dispatch_queries(const Context& ctx, const GpuScene& gpu, const std:
     auto out = make_buffer(ctx, nullptr, padded.size()*sizeof(PtHit));
     std::memset(out.contents, 0xd6, out.length);
     QueryResult result;
-    auto errors = make_buffer(ctx, result.counters.data(), sizeof(result.counters));
+    auto errors = make_buffer(ctx, initial.data(), sizeof(initial));
     const PtU4 options{count, accel, 0, 0};
     auto cb = [ctx.queue commandBuffer];
     auto enc = [cb computeCommandEncoder];
@@ -255,7 +256,7 @@ QueryResult dispatch_queries(const Context& ctx, const GpuScene& gpu, const std:
     [enc setBuffer:errors offset:0 atIndex:9];
     execute(cb, enc, state, count);
     std::memcpy(result.counters.data(), errors.contents, sizeof(result.counters));
-    demand(result.counters == std::array<uint32_t,3>{},
+    demand(result.counters == expected,
            "GPU counters [index,stack,nonfinite] actual " + std::to_string(result.counters[0]) + "," +
            std::to_string(result.counters[1]) + "," + std::to_string(result.counters[2]));
     result.hits.resize(count);
@@ -316,7 +317,16 @@ NSDictionary* check_fixture(const Context& ctx, const Fixture& f, id<MTLComputeP
     const auto packed = pack_scene(f.scene);
     const auto gpu = upload_scene(ctx, packed);
     check_echo(ctx, packed, gpu, echo);
-    if (f.name == "analytic") check_rejections(ctx, packed, gpu);
+    NSDictionary* saturation = @{};
+    if (f.name == "analytic") {
+        check_rejections(ctx, packed, gpu);
+        // Every lane triggers a real nonfinite-input diagnostic in both traversal calls.
+        const PtRay invalid{{std::numeric_limits<float>::quiet_NaN(),0,0,0},{0,0,-1,10}};
+        const auto fault = dispatch_queries(ctx,gpu,std::vector<PtRay>(37,invalid),1,trace,
+                                            {0,0,UINT32_MAX-1},{0,0,UINT32_MAX});
+        saturation = @{@"initial":@(UINT32_MAX-1), @"error_events":@74,
+                       @"expected":@(UINT32_MAX), @"actual":@(fault.counters[2])};
+    }
     const auto geometry = unpack_primitives(packed);
     const Intersector originalBrute(f.scene.primitives, Accel::Brute), originalSah(f.scene.primitives, Accel::Sah);
     const Intersector packedBrute(geometry, Accel::Brute);
@@ -369,7 +379,7 @@ NSDictionary* check_fixture(const Context& ctx, const Fixture& f, id<MTLComputeP
              @"quantized_classification_changes":@(changed), @"max_error_from_source":originalError.json(),
              @"max_error_from_packed":packedError.json(), @"checked_echo_uint32s":@220,
              @"invalid_index_stack_nonfinite_brute":@[@0,@0,@0],
-             @"invalid_index_stack_nonfinite_sah":@[@0,@0,@0], @"named":named};
+             @"invalid_index_stack_nonfinite_sah":@[@0,@0,@0], @"saturation":saturation, @"named":named};
 }
 } // namespace
 

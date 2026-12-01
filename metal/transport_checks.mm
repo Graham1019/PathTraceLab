@@ -84,21 +84,23 @@ NSArray* bsdf_cases(const Context& ctx) {
         {"GGX below horizon rejected",metal(0.9),n,n,true,0.98f},
         {"GGX minimum continuous lobe",metal(0.02),n,n,true,0,0},
         {"GGX delta below cutoff",metal(std::nextafter(0.02f,0.f)),n,n},
+        {"GGX double below cutoff rounds onto float threshold",metal(0.0199999999),n,n},
         {"Glass normal reflection",glass,n,n,true,0,0,0.01f},
         {"Glass normal transmission",glass,n,n,true,0,0,0.5f},
         {"Glass oblique entry",glass,oblique,n,true,0,0,0.99f},
         {"Glass oblique exit",glass,ang(critical-0.03),n,false,0,0,0.999f},
         {"Glass total internal reflection",glass,ang(critical+0.03),n,false,0,0,0.999f},
         {"Glass matched IOR",{{1,1,1},{},MaterialType::Glass,0,1.0},oblique,n,true,0,0,0.5f}};
-    std::vector<PtMaterial> materials;
+    Scene source;
+    source.camera={{0,0,2},{0,0,0},{0,1,0},45};
     std::vector<PtF4> args;
     for (const auto& c:cases) {
-        materials.push_back({f4(c.m.color,float(c.m.roughness)),f4(c.m.emission,float(c.m.ior)),
-                             {uint32_t(c.m.type),0,0,0}});
+        source.materials.push_back(c.m);
         args.insert(args.end(),{f4(n,c.u),f4(c.wo,c.v),f4(c.wi,c.component),{c.front?1.f:0.f,0,0,0}});
     }
     const uint32_t count=uint32_t(cases.size());
-    auto mats=buffer(ctx,materials.data(),materials.size()*sizeof(PtMaterial));
+    const auto packed=pack_scene(source);
+    auto mats=buffer(ctx,packed.materials.data(),packed.materials.size()*sizeof(PtMaterial));
     auto input=buffer(ctx,args.data(),args.size()*sizeof(PtF4));
     auto output=buffer(ctx,nullptr,args.size()*sizeof(PtF4));
     dispatch(ctx,compute_pipeline(ctx,@"pt_bsdf_query"),count,[&](id<MTLComputeCommandEncoder> enc){
@@ -128,7 +130,8 @@ NSArray* bsdf_cases(const Context& ctx) {
             near(xyz(d[2]),sample.weight,8e-6,3e-4,label+" sample weight");
             near(d[2].w,sample.etaScale,3e-6,6e-5,label+" etaScale");
         }
-        [records addObject:@{@"case":ns(label),@"cpu_f":rgb(f),@"gpu_f":rgb(xyz(d[0])),
+        [records addObject:@{@"case":ns(label),@"source_roughness":@(c.m.roughness),
+             @"packed_roughness":@(packed.materials[i].color.w),@"cpu_f":rgb(f),@"gpu_f":rgb(xyz(d[0])),
              @"cpu_pdf":@(pdf),@"gpu_pdf":@(d[0].w),@"cpu_fresnel":@(fresnel),@"gpu_fresnel":@(d[3].z),
              @"valid":@(d[3].x),@"delta":@(d[3].y),@"cpu_wi":rgb(sample.wi),@"gpu_wi":rgb(xyz(d[1])),
              @"cpu_sample_pdf":@(sample.pdf),@"gpu_sample_pdf":@(d[1].w),@"cpu_weight":rgb(sample.weight),
@@ -223,6 +226,22 @@ NSArray* directed(const Context& ctx) {
     // Both correct roulette decisions survive and divide beta by 0.95.
     const Vec3 expected=Vec3{2,4,6}/(0.95*0.95);
     test("glass RR eta compensation",mirror,toMirror,1,10,73,5,Integrator::Mis,expected);
+
+    // Both planes and the primary origin are exact binary32 values. Their
+    // eight-ULP separation tests the secondary origin and the finite light endpoint.
+    constexpr double gap=8.0*0x1p-23;
+    auto thin=base_scene();
+    thin.materials.push_back({{1,1,1},{},MaterialType::Metal,0});
+    thin.primitives.push_back(Primitive::triangle({-1,-1,1},{1,-1,1},{0,1,1},0));
+    addRectangleLight(thin,{-gap/2,-gap/2,1+gap},{0,gap,0},{gap,0,0},{2,4,6});
+    const Ray inGap{{0,0,1+gap/2},{0,0,-1}};
+    test("mirror sees emitter eight float ULPs away",thin,inGap,pixel,sample,seed,1,Integrator::Mis,{2,4,6});
+    thin.materials[0]={{0.75,0.75,0.75},{},MaterialType::Lambert};
+    const double u=rnd(3)-0.5,v=rnd(4)-0.5;
+    const double relativeR2=1+u*u+v*v; // normalized by squared gap; rectangle area = gap²
+    const double factor=0.75/(std::numbers::pi*relativeR2*relativeR2);
+    test("finite NEE shadow segment in eight-ULP gap",thin,inGap,pixel,sample,seed,1,Integrator::Nee,
+         Vec3{2,4,6}*factor);
     return records;
 }
 
