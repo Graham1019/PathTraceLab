@@ -81,3 +81,7 @@ MT0 探针使用 67 条有效记录及 29 条尾部哨兵。原生 MTKView 以 d
 ## MT5 · 等工作量计时、收敛与 GPU 捕获
 
 实测代码 `af3b194aa10ba14994135c72d30778ac1cc18ac4`。M5 Pro 的正式离线库完成 68 次进程运行，固定工作量每组 3 次暖运行，另存首轮与 GPU 暖 pass。1280×720 Gallery 的等工作量墙钟配对中位数 CPU/Metal 为 4.635，小尺寸 Lab 为 0.159。batch 1/4 的 PFM 每轮相同；更大单批未带来稳定 GPU 区间缩短。192×128 真实 GPUTraceDocument 含 trace/render/blit 命令和捕获纹理。独立转换同设置 PFM，全部 24,576 像素最大通道误差 0。窗口另行用 WindowServer 取得本窗口 PNG。此机没有完整 Xcode GUI，GPU debugger IDE 回放尚未运行；直接检查捕获文档的证据可复验。用户验收 Pending。[性能](PERFORMANCE.md) · [原生窗口实屏](evidence/metal/mt5/metal-window.png)。
+
+## MT6 · 构建、制品及最终回归入口
+
+本节源码提交冻结打包规则和构建入口。macOS 专用 Debug 和 Release 预设都构建真实 MSL 和原生程序。Release 生成 `metal-build.json` 并把相同提交的 CPU CLI、Metal CLI/viewer、离线 metallib、锁工具和许可说明打入 arm64 ZIP。CPU 桌面原有 ZIP 独立构建，Windows x64 和 macOS arm64 的包分别在各自 runner 做仓库外 CLI 回归。三平台 core 在各自 runner 同时运行 Debug 和 Release CTest。[运行包规范](metal-package.md) · [人工验收](metal-acceptance.md)。最终冻结证据按实际构建提交补记，人工验收 Pending。

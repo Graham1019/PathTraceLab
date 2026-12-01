@@ -1,5 +1,7 @@
 # 验证
 
+## PT0–PT6 CPU 首版
+
 | 检查 | 证据与覆盖 |
 |---|---|
 | 输出 | tests/film_cli.py 独立解码 PNG 块、CRC、zlib、PFM 全通道、方向与曝光。tests/film_io.cpp 检查失败保存和并发保存的成组一致性 |
@@ -55,3 +57,15 @@ pt_cli --scene lab --width 420 --height 288 --spp 128 --max-depth 6 --seed 73 --
 | ![Cornell Box](evidence/scenes/cornell.png) | ![Material Gallery](evidence/scenes/gallery.png) | ![Sampling and BVH Lab](evidence/scenes/lab.png) |
 
 40 次定量实验的设置、参考图噪声估计、固定 spp 用时和固定时间误差见 [PERFORMANCE](PERFORMANCE.md)。工程限制包括有限路径深度、RGB 工程近似、单次散射 GGX 和非嵌套空气—玻璃界面。
+
+## MT0–MT6 Metal 验证入口
+
+| 层次 | 实际检查与复现 |
+|---|---|
+| 构建和 CPU | CPU 工作流分别在 macOS、Windows、Linux 执行 headless 回归，macOS 和 Windows 另建 CPU 桌面包。独立 Native Metal 作业检出 PR head，编译 Objective-C++、MSL 和安装树，并核对嵌入版本。[构建](BUILD.md) |
+| 真实设备 | `pt_metal_cli --device` 返回设备及能力，缺设备返回 77。设备可用后分别执行 `--probe`、`--geometry-check`、`--film-check`、`--transport-check`。ABI 哨兵、原始/量化 CPU double 对照、解析夹具、实际 GPU 原始 sum/count 和定向失败均由独立检查判定。[MT0](metal-mt0.md) · [MT1](metal-geometry.md) · [MT2](metal-film.md) · [MT3](metal-transport.md) |
+| 真实窗口 | `pt_metal_viewer --progressive-test DIR` 对照 drawable 和 CPU 显示函数，`--lifecycle-test DIR` 检查真实控件、旧请求退休及保存边界。托管 CI 的无桌面层与本机原生窗口分开记录。[MT4 记录](metal-viewer.md) |
+| 性能与捕获 | 完整 CLI 启动至输出、CPU 编码、trace-only GPU 区间、离屏显示、读回与保存分别计时。固定预算误差使用独立 CPU 高 spp 参考。捕获在单独进程完成。[实验方法](metal-benchmark-method.md) · [捕获与可用工具](metal-profiling.md) |
+| 安装与人工 | 在仓库外的中文空格路径启动包，核验 SHA、manifest、三种输出和窗口。用户亲自操作的项目以 Pending 记录。[包验证](metal-package.md) · [验收](USER_ACCEPTANCE.md) |
+
+运行真实设备或窗口命令时，在包根目录使用 `python3 scripts/with_lab_lock.py gpu -- bin/...`。各阶段源码 SHA、CI 与实际执行平台见 [连续交付记录](AUTONOMOUS_PROGRESS.md)。同一份 shader 源码的开发期验证和包内 metallib 执行各自标明来源。

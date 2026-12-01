@@ -22,6 +22,11 @@ jobs:
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
           xcrun --sdk macosx metal -v
+      - name: Compile native Debug targets and run CPU tests
+        run: |
+          cmake --preset mac-metal-debug
+          cmake --build --preset mac-metal-debug --parallel 3
+          ctest --test-dir build/mac-metal-debug --output-on-failure
       - run: cmake --preset mac-metal-release
       - run: cmake --build --preset mac-metal-release --parallel 3
       - run: cmake --install build/mac-metal-release --prefix stage
@@ -39,6 +44,17 @@ jobs:
           name: Metal-stage-${{ env.SOURCE_SHA }}
           path: metal-stage-*.tar.gz
           if-no-files-found: error
+      - name: Create and verify portable arm64 package
+        run: |
+          python3 scripts/metal_package.py create stage "PathTraceLab-Metal-arm64-$SOURCE_SHA.zip" --sha "$SOURCE_SHA"
+          python3 scripts/metal_package.py verify "PathTraceLab-Metal-arm64-$SOURCE_SHA.zip" "$RUNNER_TEMP/Metal 离线包" --sha "$SOURCE_SHA"
+          python3 tests/render_cli.py "$RUNNER_TEMP/Metal 离线包/bin/pt_cli"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: PathTraceLab-Metal-arm64-${{ env.SOURCE_SHA }}
+          path: PathTraceLab-Metal-arm64-*.zip
+          if-no-files-found: error
+          compression-level: 0
       - name: Probe actual device if present
         run: |
           status=0
@@ -47,6 +63,7 @@ jobs:
             echo "Metal compute Not run (no device)" >> "$GITHUB_STEP_SUMMARY"
           else
             test "$status" == 0
+            build/mac-metal-debug/metal/pt_metal_cli --probe
             stage/bin/pt_metal_cli --probe
             stage/bin/pt_metal_cli --geometry-check
             stage/bin/pt_metal_cli --film-check

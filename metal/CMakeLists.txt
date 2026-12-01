@@ -10,14 +10,21 @@ foreach(tool metal metallib)
         message(FATAL_ERROR "PT_METAL requires the offline Apple ${tool} tool. Select an installed Xcode with its Metal Toolchain using DEVELOPER_DIR. ${detail}")
     endif()
 endforeach()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(receipt "${CMAKE_CURRENT_BINARY_DIR}/metal-build.json")
+set(package_tool "${PROJECT_SOURCE_DIR}/scripts/metal_package.py")
 set(shader "${CMAKE_CURRENT_SOURCE_DIR}/pathtrace.metal")
 set(air "${CMAKE_CURRENT_BINARY_DIR}/pt.air")
 set(library "${CMAKE_CURRENT_BINARY_DIR}/pt.metallib")
-add_custom_command(OUTPUT "${library}"
+add_custom_command(OUTPUT "${library}" "${receipt}"
     COMMAND xcrun --sdk macosx metal -std=macos-metal2.4 -mmacosx-version-min=15.0 -fno-fast-math -c "${shader}" -o "${air}"
     COMMAND xcrun --sdk macosx metallib "${air}" -o "${library}"
-    DEPENDS "${shader}" mt0.metal scene_types.h geometry.metalh path_film.metalh bsdf.metalh transport.metalh BYPRODUCTS "${air}" VERBATIM)
-add_custom_target(pt_metallib DEPENDS "${library}")
+    COMMAND "${Python3_EXECUTABLE}" "${package_tool}" record-build "${library}" "${receipt}"
+            --source "${PROJECT_SOURCE_DIR}" --cxx "${CMAKE_CXX_COMPILER}" --cmake "${CMAKE_COMMAND}"
+    DEPENDS "${PROJECT_BINARY_DIR}/generated/pt_version.hpp" "${package_tool}"
+            "${PROJECT_SOURCE_DIR}/scripts/expand_msl.py" "${PROJECT_SOURCE_DIR}/scripts/package.py" "${shader}" mt0.metal scene_types.h geometry.metalh path_film.metalh bsdf.metalh transport.metalh BYPRODUCTS "${air}" VERBATIM)
+add_custom_target(pt_metallib DEPENDS "${library}" "${receipt}")
+add_dependencies(pt_metallib pt_version)
 add_library(pt_metal STATIC probe.mm scene_gpu.mm first_hit.mm path_film.mm metal_output.mm)
 target_compile_options(pt_metal PUBLIC -fobjc-arc)
 target_include_directories(pt_metal PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/generated")
@@ -32,4 +39,7 @@ if(PT_METAL_VIEWER)
     target_link_libraries(pt_metal_viewer PRIVATE pt_metal z "-framework MetalKit" "-framework AppKit" "-framework QuartzCore" "-framework CoreGraphics" "-framework ImageIO" "-framework UniformTypeIdentifiers")
     install(TARGETS pt_metal_viewer RUNTIME DESTINATION bin)
 endif()
-install(FILES "${library}" DESTINATION share/pathtracelab)
+install(FILES "${library}" "${receipt}" DESTINATION share/pathtracelab)
+install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/with_lab_lock.py" DESTINATION scripts)
+install(FILES "${PROJECT_SOURCE_DIR}/docs/metal-package.md" "${PROJECT_SOURCE_DIR}/docs/metal-viewer.md"
+    "${PROJECT_SOURCE_DIR}/docs/metal-acceptance.md" DESTINATION docs)

@@ -12,3 +12,7 @@ MTL_CAPTURE_ENABLED=1 python3 scripts/with_lab_lock.py gpu -- bin/pt_metal_cli \
 ```
 
 需要安装完整 Xcode 的机器可用 Metal Debugger 打开生成的 .gputrace。研究与布局分别见 [Apple 捕获接口](https://developer.apple.com/documentation/xcode/capturing-a-metal-workload-programmatically)、[GPU 时间戳](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpustarttime) 和 [Metal 调试器](https://developer.apple.com/documentation/xcode/metal-debugger)。
+
+### 捕获证据与资源检查
+
+实测源码 `af3b194aa10ba14994135c72d30778ac1cc18ac4`。从输出目录的 [原始 sidecar](evidence/metal/mt5/capture.json) 与 .gputrace 可复现 [捕获检查](evidence/metal/mt5/inspection.txt)。命令流在偏移 252、484、1832、2972 处包含 command buffer、路径采样、显示和拷贝标签。设备报告 12×16 个线程组，每组 16×8 线程。报告区分 trace 文档内实际字节与运行时绑定反射；没有使用 Xcode IDE 回放。`scripts/inspect_metal_capture.py TRACE.gputrace capture.json --reference-pfm gallery.pfm --text report.txt --html report.html` 用同设置的独立 PFM 解码线性 RGB，24,576 个像素与捕获纹理经过显示变换后通道完全一致。黑色 PFM 负例中 24,062 个像素超限、最大误差 248。[捕获检查浏览器截图](evidence/metal/mt5/capture-inspection.png)。窗口展示使用操作系统仅限本窗口的截屏，165 个低梯度位置与同帧 drawable 的最大差为 0。[原生 Metal 窗口](evidence/metal/mt5/metal-window.png)。

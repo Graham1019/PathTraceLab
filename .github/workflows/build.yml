@@ -20,6 +20,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: cmake --preset debug
+      - run: cmake --build --preset debug --parallel 3
+      - run: ctest --preset debug
       - run: cmake --preset release
       - run: cmake --build --preset release --parallel 3
       - run: ctest --preset release
