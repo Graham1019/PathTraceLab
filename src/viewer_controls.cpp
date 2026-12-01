@@ -71,6 +71,11 @@ public:
         renderer_.pause(paused || suspended_);
     }
 
+    void setRoughness(double value) {
+        settings.galleryRoughness=value;
+        restart();
+    }
+
     void setScene(const char* scene) {
         settings.scene = scene;
         settings.yaw = settings.pitch = 0;
@@ -164,6 +169,11 @@ private:
         int scene = settings.scene == "cornell" ? 0 : settings.scene == "gallery" ? 1 : 2;
         ImGui::TextUnformatted("Scene");
         if (ImGui::Combo("##scene", &scene, scenes, 3)) setScene(ids[scene]);
+        if (settings.scene=="gallery") {
+            float roughness=static_cast<float>(settings.galleryRoughness);
+            ImGui::TextUnformatted("Copper roughness");
+            if (ImGui::SliderFloat("##roughness",&roughness,0,1,"%.2f")) setRoughness(roughness);
+        }
         int integrator = int(settings.integrator);
         const char* modes[]{"BSDF only", "Next event estimation", "Multiple importance", "Albedo", "Geometric normal", "Depth"};
         ImGui::TextUnformatted("Integrator");
@@ -349,6 +359,11 @@ void verifyInteraction(Window& window, Preview& preview, const fs::path& directo
         return ready() && preview.displayed->film.width() == 256 && preview.displayed->film.height() == 192;
     });
 
+    auto beforeMaterial=preview.generation;
+    preview.setRoughness(0.45);
+    if(preview.generation<=beforeMaterial || preview.visibleSpp()!=0)
+        throw std::runtime_error("material change retained old accumulation");
+    waitUntil(preview,"material edit",ready);
     glfwSetWindowSize(window.handle(), 823, 563);
     waitUntil(preview, "window resize", [&] {
         auto size = window.logicalSize();
@@ -377,7 +392,7 @@ void verifyInteraction(Window& window, Preview& preview, const fs::path& directo
     log << std::fixed << std::setprecision(4)
         << "{\"orbit_updates\":6,\"pause_spp\":" << lastSpp
         << ",\"exposure_kept_generation\":true,\"resumed\":true,\"scenes\":3,"
-        << "\"window_resized\":true,\"iconified\":true,\"restored\":true,\"exit_in_flight\":true,"
+        << "\"material_reset\":true,\"window_resized\":true,\"iconified\":true,\"restored\":true,\"exit_in_flight\":true,"
         << "\"gallery_spp\":" << filmSpp << ",\"gallery_render_seconds\":" << filmSeconds
         << ",\"frames\":" << t.frames << ",\"uploads\":" << t.uploads
         << ",\"mean_display_conversion_ms\":" << t.conversionMs / t.uploads

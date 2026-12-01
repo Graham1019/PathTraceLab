@@ -75,6 +75,7 @@ Camera orbit(Camera c,const RenderSettings& s) {
 void check(const RenderSettings& s) {
     Film::checkedSize(s.width,s.height);
     if(s.spp<1||s.spp>10000000||s.threads<1||s.threads>256||s.maxDepth<0||s.maxDepth>256||s.timeMs<0
+        || !std::isfinite(s.galleryRoughness)||s.galleryRoughness<0||s.galleryRoughness>1
         || !finite({s.yaw,s.pitch,s.zoom})||s.zoom<=0)
         throw std::invalid_argument("invalid render settings");
 }
@@ -125,7 +126,7 @@ struct Renderer::State {
     }
     void run(Job& job) {
         const auto& s=job.s;
-        const auto scene=makeScene(s.scene);
+        const auto scene=makeScene(s.scene,s.galleryRoughness);
         const auto camera=orbit(scene.camera,s);
         const Intersector accel(scene.primitives,s.accel);
         Film film(s.width,s.height);
@@ -237,7 +238,7 @@ std::string metadata(const RenderSettings& s,const Snapshot& f,double exposure) 
        <<",\"source_sha\":\""<<PT_SHA<<"\",\"configuration\":\""<<PT_CONFIG<<"\",\"integrator\":\""<<modes[int(s.integrator)]
        <<"\",\"accel\":\""<<indices[int(s.accel)]<<"\",\"spp\":"<<f.spp<<",\"target_spp\":"<<s.spp
        <<",\"threads\":"<<s.threads<<",\"seed\":"<<s.seed<<",\"max_depth\":"<<s.maxDepth<<",\"time_ms\":"<<s.timeMs
-       <<",\"yaw\":"<<s.yaw<<",\"pitch\":"<<s.pitch<<",\"zoom\":"<<s.zoom<<",\"display_exposure_ev\":"<<exposure
+       <<",\"gallery_roughness\":"<<s.galleryRoughness<<",\"yaw\":"<<s.yaw<<",\"pitch\":"<<s.pitch<<",\"zoom\":"<<s.zoom<<",\"display_exposure_ev\":"<<exposure
        <<",\"generation\":"<<f.generation<<",\"seconds\":"<<f.seconds<<",\"samples_per_second\":"
        <<(double(s.width)*s.height*f.spp/std::max(f.seconds,1e-12))<<",\"build_ms\":"<<f.buildMs
        <<",\"bvh_bytes\":"<<f.bvhBytes<<",\"nodes\":"<<f.stats.trace.nodes<<",\"primitive_tests\":"<<f.stats.trace.primitives

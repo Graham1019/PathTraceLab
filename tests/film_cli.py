@@ -43,8 +43,39 @@ with tempfile.TemporaryDirectory() as tmp:
                 encoded = 12.92*mapped if mapped <= .0031308 else 1.055*mapped**(1/2.4)-.055
                 assert raw[row+1+3*x+c] == int(255*encoded+.5)
     assert json.loads(output.with_suffix(".json").read_text())["spp"] == 1
-    for args in [["--width","0"],["--spp","nan"],["--height","-1"],["--threads","0"],
+    for args in [["--width","0"],["--spp","nan"],["--height","-1"],["--threads","0"],["--gallery-roughness","nan"],
                  ["--seed","18446744073709551616"],["--width","16384","--height","16384"],
                  ["--output",str(root/"missing"/"file.png")],["--output",str(root/"bad.jpg")],
                  ["--scene","bad"],["--max-depth"],["--unknown","test"]]:
         assert subprocess.run([exe,*args],cwd=root,capture_output=True).returncode != 0, args
+
+    # Four independent CLI processes publish the same stem. The winning image
+    # can vary, but PNG, PFM and JSON must describe the same generation.
+    shared = root / "simultaneous.png"
+    renders = [
+        subprocess.Popen([exe, "--scene", "pattern", "--width", str(width), "--height", str(height),
+                          "--output", str(shared)], stdout=subprocess.DEVNULL)
+        for width, height in ((192,145),(190,147),(201,149),(211,153))
+    ]
+    assert all(status == 0 for status in [render.wait() for render in renders])
+    info = json.loads(shared.with_suffix(".json").read_text())
+    assert (info["width"],info["height"]) == struct.unpack_from(">II",shared.read_bytes(),16)
+    assert tuple(map(int,shared.with_suffix(".pfm").read_bytes().split(b"\n",2)[1].split())) == (info["width"],info["height"])
+    assert not any(p.name.startswith(".pt-export-") for p in root.iterdir())
+
+    if sys.platform == "darwin":
+        # Force the second rename to fail after the new PNG has been published.
+        # An owner-set file flag works without superuser privileges on macOS.
+        import os
+        import stat
+        components = [shared.with_suffix(suffix) for suffix in (".png",".pfm",".json")]
+        old = [p.read_bytes() for p in components]
+        os.chflags(components[1],stat.UF_IMMUTABLE)
+        try:
+            failed = subprocess.run([exe,"--scene","pattern","--width","44","--height","31",
+                                     "--output",str(shared)],capture_output=True)
+            assert failed.returncode != 0
+        finally:
+            os.chflags(components[1],0)
+        assert [p.read_bytes() for p in components] == old
+        assert not any(p.name.startswith(".pt-export-") for p in root.iterdir())

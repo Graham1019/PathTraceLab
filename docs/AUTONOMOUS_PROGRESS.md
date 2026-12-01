@@ -27,3 +27,7 @@ Debug 六项 CTest 通过。Release 生成 72×54、12 spp 的 gallery（artifac
 Debug 七项 CTest 通过；build/tsan 中单独的 parallel 测试通过。tests/parallel.cpp 对比逐样本串行枚举、一线程与五线程逆序 tile 的所有 double 像素和计数，阻塞旧 pass 在新 generation 开始后发布，再阻塞新 pass 独立观察空的发布槽。增加非有限主光线/材质参数定位与 GGX 掠射数值用例。
 
 真实窗口回归首轮失败，记录鼠标落点后确认 ImGui 在下一帧消费滚轮事件。补足事件帧后，图像内的拖动/滚轮、侧栏捕获、暂停、继续、曝光、切场景/Film 尺寸、窗口 resize/最小化/恢复与渲染中退出全部通过。命令同 PT0，证据目录为 artifacts/pt5-window；结果见 evidence/pt5-window.json。恢复时先复跑 parallel，再持共享锁重跑 viewer 回归。
+
+## PT6 源码冻结
+
+核对材质更改路径时加入展台铜球粗糙度控制与世代重置回归，参数写入 JSON 可从 CLI 复现。冻结收敛实验脚本、包格式、两个桌面原生构建任务及 Unicode 路径的三场景 smoke。输出改为同目录暂存后串行发布，PFM 溢出与不可变文件的重命名失败均验证保留旧组。构建用本阶段源码提交 SHA 标识，最终仅补充证据与交付文档。恢复时先检查本源码提交的五个 CI 作业，再用 scripts/package.py verify 核对 ZIP。

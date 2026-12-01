@@ -18,7 +18,7 @@ template<class T> T integer(std::string_view s,T lo,T hi) {
 }
 void help() {
     std::cout<<"pt_cli [--headless] --scene pattern|cornell|gallery|lab --width W --height H --spp N --seed N\n"
-               "       --integrator bsdf|nee|mis|normal|albedo|depth --accel brute|equal|sah --time-ms MS --threads N --max-depth N --output name.png|name.pfm\n"
+               "       --integrator bsdf|nee|mis|normal|albedo|depth --accel brute|equal|sah --gallery-roughness R --time-ms MS --threads N --max-depth N --output name.png|name.pfm\n"
                "Writes sibling PNG, linear PFM and JSON files. Use --version for build identity.\n";
 }
 }
@@ -34,6 +34,12 @@ int run(int argc,char** argv) try {
         std::string_view v=argv[++i];
         if(key=="--width") o.width=integer(v,1,16384);
         else if(key=="--height") o.height=integer(v,1,16384);
+        else if(key=="--gallery-roughness") {
+            std::size_t used=0;
+            o.galleryRoughness=std::stod(std::string(v),&used);
+            if(used!=v.size() || !std::isfinite(o.galleryRoughness) || o.galleryRoughness<0 || o.galleryRoughness>1)
+                throw std::invalid_argument("gallery roughness must be finite and in [0,1]");
+        }
         else if(key=="--time-ms") o.timeMs=integer(v,1,86400000);
         else if(key=="--spp") o.spp=integer(v,1,10000000);
         else if(key=="--threads") o.threads=integer(v,1,256);

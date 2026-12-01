@@ -51,7 +51,7 @@ int metal(Scene& s, Vec3 f0, double roughness) {
     return static_cast<int>(s.materials.size())-1;
 }
 
-Scene gallery() {
+Scene gallery(double roughness) {
     Scene s;
     s.camera={{0.32,1.48,4.95},{0,0.81,-0.15},{0,1,0},37};
     const int graphite=matte(s,{0.095,0.125,0.15});
@@ -70,7 +70,7 @@ Scene gallery() {
     block(s,{-1.02,0,-0.1},1.20,0.13,1.15,0.05,ivory);
     block(s,{0.08,0,-0.48},1.10,0.36,1.1,-0.08,graphite);
     block(s,{1.08,0,0.04},1.05,0.10,1.0,-0.08,ivory);
-    const int copper=metal(s,{0.95,0.60,0.37},0.27);
+    const int copper=metal(s,{0.95,0.60,0.37},roughness);
     const int brushed=metal(s,{0.8,0.83,0.88},0.49);
     s.materials.push_back({{1,1,1},{},MaterialType::Glass,0,1.5});
     const int glass=static_cast<int>(s.materials.size())-1;
@@ -115,9 +115,9 @@ void addRectangleLight(Scene& s, Vec3 p, Vec3 u, Vec3 v, Vec3 emission) {
     panel(s,p,u,v,mat);
 }
 
-Scene makeScene(std::string_view name) {
+Scene makeScene(std::string_view name, double galleryRoughness) {
     if (name == "cornell") return cornell();
-    if (name == "gallery") return gallery();
+    if (name == "gallery") return gallery(galleryRoughness);
     if (name == "lab") return lab();
     throw std::invalid_argument("unknown scene: " + std::string(name));
 }

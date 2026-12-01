@@ -56,7 +56,7 @@ double pdfBsdf(const Material&, Vec3 n, Vec3 wo, Vec3 wi);
 BsdfSample sampleBsdf(const Material&, Vec3 n, bool frontFace, Vec3 wo, double u, double v, double component);
 
 void addRectangleLight(Scene&, Vec3 origin, Vec3 u, Vec3 v, Vec3 emission);
-Scene makeScene(std::string_view name);
+Scene makeScene(std::string_view name, double galleryRoughness=0.27);
 Vec3 radiance(const Scene&, const Intersector*, const Ray&, uint64_t pixel, uint64_t sample,
               uint64_t seed, int maxDepth, Integrator, PathStats&);
 

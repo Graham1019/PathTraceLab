@@ -10,7 +10,40 @@ jobs:
         os: [macos-15, ubuntu-24.04, windows-2022]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - run: cmake --preset release
       - run: cmake --build --preset release --parallel 3
       - run: ctest --preset release
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos-arm64
+            suffix: ''
+          - os: windows-2022
+            target: windows-x64
+            suffix: '.exe'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: cmake --preset desktop
+      - run: cmake --build --preset desktop --parallel 3
+      - run: ctest --test-dir build/desktop -C Release --output-on-failure
+      - run: cmake --install build/desktop --config Release --prefix dist
+      - name: Verify package identity and relocated rendering
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          python scripts/package.py create dist "PathTraceLab-$TARGET.zip" --sha "$GITHUB_SHA"
+          python scripts/package.py verify "PathTraceLab-$TARGET.zip" "$RUNNER_TEMP/离线 验证" --sha "$GITHUB_SHA"
+          python tests/render_cli.py "$RUNNER_TEMP/离线 验证/bin/pt_cli$SUFFIX"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: PathTraceLab-${{ matrix.target }}-${{ github.sha }}
+          path: PathTraceLab-${{ matrix.target }}.zip
+          if-no-files-found: error
+          compression-level: 0

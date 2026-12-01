@@ -12,6 +12,7 @@ struct RenderSettings {
     Integrator integrator=Integrator::Mis;
     Accel accel=Accel::Sah;
     double yaw=0,pitch=0,zoom=1;
+    double galleryRoughness=0.27;
     int timeMs=0;
     bool reverseTiles=false;
 };
