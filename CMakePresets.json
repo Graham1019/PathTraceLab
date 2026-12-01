@@ -1,10 +1,100 @@
 {
   "version": 5,
   "configurePresets": [
-    {"name":"debug","binaryDir":"${sourceDir}/build/debug","cacheVariables":{"CMAKE_BUILD_TYPE":"Debug","PT_VIEWER":"OFF"}},
-    {"name":"release","binaryDir":"${sourceDir}/build/release","cacheVariables":{"CMAKE_BUILD_TYPE":"Release","PT_VIEWER":"OFF"}},
-    {"name":"desktop","inherits":"release","binaryDir":"${sourceDir}/build/desktop","cacheVariables":{"PT_VIEWER":"ON"}}
+    {
+      "name": "debug",
+      "binaryDir": "${sourceDir}/build/debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "PT_VIEWER": "OFF",
+        "PT_METAL": "OFF",
+        "PT_METAL_VIEWER": "OFF"
+      }
+    },
+    {
+      "name": "release",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "PT_VIEWER": "OFF",
+        "PT_METAL": "OFF",
+        "PT_METAL_VIEWER": "OFF"
+      }
+    },
+    {
+      "name": "desktop",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/desktop",
+      "cacheVariables": {
+        "PT_VIEWER": "ON"
+      }
+    },
+    {
+      "name": "mac-metal-debug",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/build/mac-metal-debug",
+      "cacheVariables": {
+        "PT_METAL": "ON",
+        "PT_METAL_VIEWER": "ON",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0"
+      }
+    },
+    {
+      "name": "mac-metal-release",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/mac-metal-release",
+      "cacheVariables": {
+        "PT_METAL": "ON",
+        "PT_METAL_VIEWER": "ON",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0"
+      }
+    }
   ],
-  "buildPresets":[{"name":"debug","configurePreset":"debug","configuration":"Debug"},{"name":"release","configurePreset":"release","configuration":"Release"},{"name":"desktop","configurePreset":"desktop","configuration":"Release"}],
-  "testPresets":[{"name":"debug","configurePreset":"debug","configuration":"Debug","output":{"outputOnFailure":true}},{"name":"release","configurePreset":"release","configuration":"Release","output":{"outputOnFailure":true}}]
+  "buildPresets": [
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "configuration": "Debug"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "configuration": "Release"
+    },
+    {
+      "name": "desktop",
+      "configurePreset": "desktop",
+      "configuration": "Release"
+    },
+    {
+      "name": "mac-metal-debug",
+      "configurePreset": "mac-metal-debug",
+      "configuration": "Debug"
+    },
+    {
+      "name": "mac-metal-release",
+      "configurePreset": "mac-metal-release",
+      "configuration": "Release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
 }

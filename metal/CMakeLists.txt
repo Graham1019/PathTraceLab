@@ -1,0 +1,35 @@
+# Keep Objective-C++, MSL and Apple frameworks confined to this subdirectory.
+set(CMAKE_OBJCXX_STANDARD 20)
+set(CMAKE_OBJCXX_STANDARD_REQUIRED YES)
+set(CMAKE_OBJCXX_EXTENSIONS NO)
+foreach(tool metal metallib)
+    execute_process(COMMAND xcrun --sdk macosx --find ${tool}
+        OUTPUT_VARIABLE PT_${tool} OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE status ERROR_VARIABLE detail)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "PT_METAL requires the offline Apple ${tool} tool. Select an installed Xcode with its Metal Toolchain using DEVELOPER_DIR. ${detail}")
+    endif()
+endforeach()
+set(shader "${CMAKE_CURRENT_SOURCE_DIR}/mt0.metal")
+set(air "${CMAKE_CURRENT_BINARY_DIR}/pt.air")
+set(library "${CMAKE_CURRENT_BINARY_DIR}/pt.metallib")
+add_custom_command(OUTPUT "${library}"
+    COMMAND xcrun --sdk macosx metal -std=metal2.4 -mmacosx-version-min=15.0 -fno-fast-math -c "${shader}" -o "${air}"
+    COMMAND xcrun --sdk macosx metallib "${air}" -o "${library}"
+    DEPENDS "${shader}" BYPRODUCTS "${air}" VERBATIM)
+add_custom_target(pt_metallib DEPENDS "${library}")
+add_library(pt_metal STATIC probe.mm)
+target_compile_options(pt_metal PUBLIC -fobjc-arc)
+target_include_directories(pt_metal PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/generated")
+target_compile_definitions(pt_metal PUBLIC PT_CONFIG="$<CONFIG>")
+target_link_libraries(pt_metal PUBLIC "-framework Foundation" "-framework Metal")
+add_dependencies(pt_metal pt_version pt_metallib)
+add_executable(pt_metal_cli cli.mm)
+target_link_libraries(pt_metal_cli PRIVATE pt_metal)
+install(TARGETS pt_metal_cli RUNTIME DESTINATION bin)
+if(PT_METAL_VIEWER)
+    add_executable(pt_metal_viewer viewer.mm)
+    target_link_libraries(pt_metal_viewer PRIVATE pt_metal "-framework MetalKit" "-framework AppKit" "-framework QuartzCore")
+    install(TARGETS pt_metal_viewer RUNTIME DESTINATION bin)
+endif()
+install(FILES "${library}" DESTINATION share/pathtracelab)

@@ -1,0 +1,53 @@
+name: Native Metal
+on:
+  pull_request:
+    branches: [main, feat/pt0-pt6-cpu-pathtracer]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+  SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+jobs:
+  build:
+    name: arm64 MSL compilation and install
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Record build identity
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          xcrun --sdk macosx metal -v
+      - run: cmake --preset mac-metal-release
+      - run: cmake --build --preset mac-metal-release --parallel 3
+      - run: cmake --install build/mac-metal-release --prefix stage
+      - name: Verify relocated CLI, viewer and metallib
+        run: |
+          cd stage
+          test "$(bin/pt_metal_cli --version)" = "$SOURCE_SHA Release"
+          test "$(bin/pt_metal_viewer --version)" = "$SOURCE_SHA Release"
+          test -s share/pathtracelab/pt.metallib
+          test "$(file -b bin/pt_metal_cli)" = "Mach-O 64-bit executable arm64"
+          shasum -a 256 bin/pt_metal_{cli,viewer} share/pathtracelab/pt.metallib
+          tar -czf "../metal-stage-$SOURCE_SHA.tar.gz" .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Metal-stage-${{ env.SOURCE_SHA }}
+          path: metal-stage-*.tar.gz
+          if-no-files-found: error
+      - name: Probe actual device if present
+        run: |
+          status=0
+          stage/bin/pt_metal_cli --device || status=$?
+          if [[ "$status" == 77 ]]; then
+            echo "Metal compute Not run (no device)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            test "$status" == 0
+            stage/bin/pt_metal_cli --probe
+            echo "Metal compute probe passed" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "MTKView ordinary window Not run on hosted CI" >> "$GITHUB_STEP_SUMMARY"

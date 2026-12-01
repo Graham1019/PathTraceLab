@@ -47,3 +47,11 @@ Debug 七项 CTest 通过；build/tsan 中单独的 parallel 测试通过。test
 | PT6 | d214332 已推送 | 40 次实验、5 个 CI 作业、两个原生包和 Mac 真实窗口通过 | Pending | 待用户决定 |
 
 启动与验收的第一步是解压 VALIDATION 中的对应包，运行 bin/pt_viewer 并打开 USER_ACCEPTANCE。恢复开发则先检出源码冻结点，执行 release 预设和 ctest --preset release，再比对 docs/evidence/ 中的结果。累计 [Draft PR #1](https://github.com/Graham1019/PathTraceLab/pull/1) 指向 main。
+
+## MT0 · Metal 独立扩展
+
+扩展基于 CPU Draft PR #1 的冻结 head `e10cd1fdb4818c4aeadfd1a247b2946a5a8b14e8`。main 核对时为 `a2b83d1ea3846b2cbad74b2842017ba6cbd83e1a`。CPU 首版运行包和实验继续归属 `d214332423afad2fcedd60cb4da252de940d7619`。MT0–MT6 在独立工作树按真实阶段验证推进，用户验收 Pending。
+
+2026-12-02，冻结基线在本机 M5 Pro 48 GB、macOS 26.7.3、Apple Clang 21 的新构建目录中完成 Debug、Release、desktop 三套 CTest，各 9/9。desktop 使用原固定归档的离线源码覆盖。锁内运行 OpenGL 窗口自检，960×640 点、1920×1280 像素、391 个像素的 RGB 最大差为 0。原始记录位于 Metal 工作树 `artifacts/mt0-baseline/`。
+
+MT0 探针使用 67 条有效记录及 29 条尾部哨兵。原生 MTKView 以 drawable 像素分配私有 float4 Film，串行编码 compute 和 render。正式构建从 MSL 2.4 编译随包 metallib。开发诊断可显式传入单一 MSL 源文件。本机 CLT 的 macOS SDK 为 26.5，缺少离线 metal、metallib，标准 Metal 预设已验证会报错。现有 macOS runner 使用进程级 Xcode 16.4 编译离线库。源码检查点的实际 CI 与本机仓库外启动结果另行记录。
