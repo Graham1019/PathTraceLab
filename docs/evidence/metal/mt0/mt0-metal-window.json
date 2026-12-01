@@ -1,0 +1,84 @@
+{
+  "drawable_pixels" : [
+    962,
+    642
+  ],
+  "shader_mode" : "precompiled-metallib",
+  "max_channel_error" : 0,
+  "configuration" : "Release",
+  "passed" : true,
+  "backend" : "metal",
+  "registry_id" : 4294968609,
+  "source_sha" : "9f6dcc2e5d9d2a51fd22ddbb1634a97eeb7dff65",
+  "os" : "Version 26.7.3 (Build 25G342)",
+  "mismatched_pixels" : 0,
+  "library_path" : "\/private\/tmp\/PathTraceLab MT 离线 9f6dcc2\/share\/pathtracelab\/pt.metallib",
+  "capture" : "rendered drawable BGRA8Unorm, blit before present; content only",
+  "png" : "mt0-metal-window.png",
+  "submissions" : 1,
+  "samples" : [
+    {
+      "xy" : [
+        0,
+        0
+      ],
+      "actual_rgba8" : [
+        0,
+        0,
+        64,
+        255
+      ],
+      "expected_rgba8" : [
+        0,
+        0,
+        64,
+        255
+      ]
+    },
+    {
+      "xy" : [
+        481,
+        321
+      ],
+      "actual_rgba8" : [
+        128,
+        128,
+        191,
+        255
+      ],
+      "expected_rgba8" : [
+        128,
+        128,
+        191,
+        255
+      ]
+    },
+    {
+      "xy" : [
+        961,
+        641
+      ],
+      "actual_rgba8" : [
+        255,
+        255,
+        64,
+        255
+      ],
+      "expected_rgba8" : [
+        255,
+        255,
+        64,
+        255
+      ]
+    }
+  ],
+  "presented_time_s" : 250201.06375354173,
+  "window_points" : [
+    481,
+    321
+  ],
+  "pixels_checked" : 617604,
+  "tolerance_unorm_codes" : 1,
+  "device" : "Apple M5 Pro",
+  "presents_with_transaction" : false
+}

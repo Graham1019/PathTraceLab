@@ -72,3 +72,9 @@ Host 生成 96 组输入，给输出填充 `0xada5beef`，提交 3×32 个线程
 | 跨平台 CPU Release 与 CPU 桌面包 | macOS、Windows、Linux 的核心 CI 成功；macOS、Windows 桌面构建、安装和包校验成功。Windows 实际显示与 Linux 桌面未运行。[CPU 与桌面作业](https://github.com/Graham1019/PathTraceLab/actions/runs/46697897028) |
 
 CI staging 的内部文件为 `artifacts/ci-6dab573/metal-stage-6dab57363d079390badc2e3bfe901fc6b27e1172.tar.gz`，117173 字节，SHA-256 为 `96f953281ada9b70ae7836d360e0b2871feb0c90d377a3c6e2d046ffc02f23b9`。其中 `pt.metallib` 的 SHA-256 为 `50a7a4cd6455cdb5bb376e530b3397c70b418fdba61a52582b0c09dd282003a8`。这份阶段制品用于诊断棋盘及 ABI，自身版本和日志均对应本页开头的源码。CPU/Metal 同等任务计时、路径追踪图和最终运行包需在各自阶段另行验证。[CI 制品入口](https://github.com/Graham1019/PathTraceLab/actions/runs/46697896918)
+
+## 已验证的修复
+
+`9f6dcc2e5d9d2a51fd22ddbb1634a97eeb7dff65` 显式设置 MTKView 的 `presentsWithTransaction=NO`，在单一命令缓冲上调用 `presentDrawable:`，并给显示层指定 sRGB 色彩空间。先前失败时仅截取了本进程窗口，截图含标题栏，600 个棋盘单元采样点的 RGB 通道最大差为 6/2/1；该诊断保存在 `artifacts/ci-6dab573/compositor/`。修复后无需屏幕录制即可验证。两次本机 Debug 窗口及解出的 Release 安装树都在一个提交后收到正呈现时间。每次对同一 drawable 全图进行独立读回，617604 个像素的最大通道误差为 0。原始 Debug 日志位于 `artifacts/mt0-9f6dcc2/`，Release 位于 `artifacts/ci-9f6dcc2/`。下图为 CI 制品在 M5 Pro 上显示的 Metal drawable 内容。[源码与 CI 安装](https://github.com/Graham1019/PathTraceLab/actions/runs/46698948378)
+
+![MT0 Metal drawable 渐变与棋盘](evidence/metal/mt0/mt0-metal-window.png)

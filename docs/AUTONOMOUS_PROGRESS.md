@@ -55,3 +55,7 @@ Debug 七项 CTest 通过；build/tsan 中单独的 parallel 测试通过。test
 2026-12-02，冻结基线在本机 M5 Pro 48 GB、macOS 26.7.3、Apple Clang 21 的新构建目录中完成 Debug、Release、desktop 三套 CTest，各 9/9。desktop 使用原固定归档的离线源码覆盖。锁内运行 OpenGL 窗口自检，960×640 点、1920×1280 像素、391 个像素的 RGB 最大差为 0。原始记录位于 Metal 工作树 `artifacts/mt0-baseline/`。
 
 MT0 探针使用 67 条有效记录及 29 条尾部哨兵。原生 MTKView 以 drawable 像素分配私有 float4 Film，串行编码 compute 和 render。正式构建从 MSL 2.4 编译随包 metallib。开发诊断可显式传入单一 MSL 源文件。本机 CLT 的 macOS SDK 为 26.5，缺少离线 metal、metallib，标准 Metal 预设已验证会报错。现有 macOS runner 使用进程级 Xcode 16.4 编译离线库。源码检查点的实际 CI 与本机仓库外启动结果另行记录。
+
+### MT0 验证通过
+
+源码 `9f6dcc2e5d9d2a51fd22ddbb1634a97eeb7dff65`。本机 Debug 两次独立启动及仓库外 CI Release 的真实窗口均收到正呈现时间，962×642 的 617604 个 drawable 像素全部匹配期望，最大通道差为 0。ABI 检查逐字核对 67 条结构及 29 条尾部保护记录。此前在命令已完成但呈现回调时间为 0 时，通过操作系统仅截取本进程窗口确认了棋盘，随后显式配置 MTKView 由 command buffer 调度呈现并核验回调。首轮诊断、编译器与实验细节见 [MT0](metal-mt0.md)，复测入口见 [阶段证据](evidence/metal/mt0)。用户验收 Pending，继续 MT1。

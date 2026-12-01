@@ -23,3 +23,5 @@ cmake --preset desktop && cmake --build --preset desktop --parallel 4
 | 使用者验收 | [待勾选清单](docs/USER_ACCEPTANCE.md) |
 
 仓库内还有 [架构](https://github.com/Graham1019/PathTraceLab/blob/feat/pt0-pt6-cpu-pathtracer/docs/ARCHITECTURE.md)、[验证](https://github.com/Graham1019/PathTraceLab/blob/feat/pt0-pt6-cpu-pathtracer/docs/VALIDATION.md)、[性能与收敛](https://github.com/Graham1019/PathTraceLab/blob/feat/pt0-pt6-cpu-pathtracer/docs/PERFORMANCE.md) 和 [分阶段证据](https://github.com/Graham1019/PathTraceLab/blob/feat/pt0-pt6-cpu-pathtracer/docs/AUTONOMOUS_PROGRESS.md)。
+
+原生 Apple Metal 扩展的构建、阶段状态和手动操作入口见 [Metal 运行记录](docs/metal-mt0.md)、[开发进度](docs/AUTONOMOUS_PROGRESS.md) 和 [Metal 用户验收](docs/metal-acceptance.md)。
