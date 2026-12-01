@@ -1,0 +1,141 @@
+// Directions wo and wi point away from the surface. Continuous PDFs use sr^-1;
+// ideal reflection/refraction samples instead carry their discrete event in 'delta'.
+constant float pt_pi = 3.14159265358979323846f;
+
+inline float pt_max_component(float3 v) {
+    return max(v.x,max(v.y,v.z));
+}
+
+inline float3 pt_from_local(float3 n, float3 local) {
+    float3 axis = abs(n.z) < 0.9f ? float3(0,0,1) : float3(0,1,0);
+    float3 tangent = normalize(cross(axis,n));
+    return local.x*tangent + local.y*cross(n,tangent) + local.z*n;
+}
+
+inline bool pt_is_delta(thread const PtMaterial &m) {
+    return m.meta.x == 2u || (m.meta.x == 1u && m.color.w < 0.02f);
+}
+
+inline float3 pt_schlick(float3 f0, float cosine) {
+    float x=clamp(1.0f-cosine,0.0f,1.0f), x2=x*x;
+    return f0+(1.0f-f0)*(x2*x2*x);
+}
+
+inline float pt_dielectric_fresnel(float cosine, float etaI, float etaT) {
+    if (etaI == etaT) return 0.0f;
+    float c=clamp(cosine,0.0f,1.0f), eta=etaI/etaT;
+    float sinT2=eta*eta*(1.0f-c)*(1.0f+c);
+    if (sinT2 >= 1.0f) return 1.0f;
+    float t=sqrt(1.0f-sinT2);
+    float rs=(etaI*c-etaT*t)/(etaI*c+etaT*t);
+    float rp=(etaT*c-etaI*t)/(etaT*c+etaI*t);
+    return (rs*rs+rp*rp)*0.5f;
+}
+
+struct PtHalf {
+    float3 h;
+    float cosOH;
+};
+
+inline PtHalf pt_half_vector(float3 wo, float3 wi) {
+    float3 sum=wo+wi;
+    float scale=pt_max_component(abs(sum));
+    if (!(scale>0.0f)) return {float3(0.0f),0.0f};
+    float3 unitScale=sum/scale;
+    float len=length(unitScale);
+    return {unitScale/len,(scale*len)*0.5f};
+}
+
+inline float pt_ggx_d(float3 n, float3 h, float alpha) {
+    float nh=clamp(dot(n,h),0.0f,1.0f);
+    // For unit vectors |n×h|² = 1-(n·h)², with much less float cancellation
+    // near the narrow specular peak at the minimum continuous roughness.
+    float3 tangent=cross(n,h);
+    float a2=alpha*alpha;
+    float denom=dot(tangent,tangent)+nh*nh*a2;
+    return a2/(pt_pi*denom*denom);
+}
+
+inline float pt_smith(float c, float alpha) {
+    float c2=c*c;
+    return 1.0f/(c+sqrt(c2+alpha*alpha*max(0.0f,1.0f-c2)));
+}
+
+inline float3 pt_bsdf_eval(thread const PtMaterial &m, float3 n, float3 wo, float3 wi) {
+    float no=dot(n,wo), ni=dot(n,wi);
+    if (!(no>0.0f && ni>0.0f) || pt_is_delta(m)) return float3(0.0f);
+    if (m.meta.x==0u) return m.color.xyz/pt_pi;
+    PtHalf h=pt_half_vector(wo,wi);
+    if (!(h.cosOH>0.0f)) return float3(0.0f);
+    float alpha=m.color.w*m.color.w;
+    return pt_schlick(m.color.xyz,h.cosOH)*(pt_ggx_d(n,h.h,alpha)*pt_smith(no,alpha)*pt_smith(ni,alpha));
+}
+
+inline float pt_bsdf_pdf(thread const PtMaterial &m, float3 n, float3 wo, float3 wi) {
+    float ni=dot(n,wi);
+    if (!(dot(n,wo)>0.0f && ni>0.0f) || pt_is_delta(m)) return 0.0f;
+    if (m.meta.x==0u) return ni/pt_pi;
+    PtHalf h=pt_half_vector(wo,wi);
+    if (!(h.cosOH>0.0f)) return 0.0f;
+    return pt_ggx_d(n,h.h,m.color.w*m.color.w)*clamp(dot(n,h.h),0.0f,1.0f)/(4.0f*h.cosOH);
+}
+
+struct PtBsdfSample {
+    float3 wi, weight;
+    float pdf, etaScale;
+    bool valid, delta;
+};
+
+inline float3 pt_reflect(float3 wo, float3 n) {
+    return n*(2.0f*dot(n,wo))-wo;
+}
+
+inline PtBsdfSample pt_bsdf_sample(thread const PtMaterial &m, float3 n, bool frontFace,
+                                   float3 wo, float u, float v, float component) {
+    PtBsdfSample invalid={float3(0),float3(0),0.0f,1.0f,false,false};
+    if (!(dot(n,wo)>0.0f)) return invalid;
+    if (m.meta.x==2u) {
+        float c=clamp(dot(n,wo),0.0f,1.0f);
+        float etaI=frontFace ? 1.0f : m.emission.w, etaT=frontFace ? m.emission.w : 1.0f;
+        float fresnel=pt_dielectric_fresnel(c,etaI,etaT);
+        if (component<fresnel) return {pt_reflect(wo,n),float3(1),0.0f,1.0f,true,true};
+        float eta=etaI/etaT, eta2=eta*eta;
+        float sinT2=eta2*max(0.0f,(1.0f-c)*(1.0f+c));
+        float3 wi=normalize((n*c-wo)*eta-n*sqrt(max(0.0f,1.0f-sinT2)));
+        return {wi,float3(eta2),0.0f,1.0f/eta2,true,true};
+    }
+    if (pt_is_delta(m)) return {pt_reflect(wo,n),pt_schlick(m.color.xyz,dot(n,wo)),0.0f,1.0f,true,true};
+    float phi=2.0f*pt_pi*v;
+    if (m.meta.x==0u) {
+        float r=sqrt(u);
+        float3 wi=normalize(pt_from_local(n,float3(r*cos(phi),r*sin(phi),sqrt(1.0f-u))));
+        float p=dot(n,wi)/pt_pi;
+        if (!(p>0.0f)) return invalid;
+        return {wi,m.color.xyz,p,1.0f,true,false};
+    }
+    float alpha=m.color.w*m.color.w;
+    float tanTheta=alpha*sqrt(u/(1.0f-u));
+    float cosTheta=rsqrt(1.0f+tanTheta*tanTheta), sinTheta=tanTheta*cosTheta;
+    float3 h=pt_from_local(n,float3(sinTheta*cos(phi),sinTheta*sin(phi),cosTheta));
+    if (dot(wo,h)<=0.0f) return invalid;
+    float3 wi=normalize(pt_reflect(wo,h));
+    float p=pt_bsdf_pdf(m,n,wo,wi);
+    if (!(p>0.0f)) return invalid;
+    return {wi,pt_bsdf_eval(m,n,wo,wi)*(abs(dot(n,wi))/p),p,1.0f,true,false};
+}
+
+kernel void pt_bsdf_query(device const PtMaterial *materials [[buffer(0)]],
+                          device const float4 *input [[buffer(1)]], device float4 *output [[buffer(2)]],
+                          constant uint &count [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    if (i>=count) return;
+    uint off=4u*i;
+    PtMaterial m=materials[i];
+    float4 n=input[off], wo=input[off+1u], wi=input[off+2u];
+    bool front=input[off+3u].x!=0.0f;
+    PtBsdfSample s=pt_bsdf_sample(m,n.xyz,front,wo.xyz,n.w,wo.w,wi.w);
+    float f=pt_dielectric_fresnel(dot(n.xyz,wo.xyz),front?1.0f:m.emission.w,front?m.emission.w:1.0f);
+    output[off]=float4(pt_bsdf_eval(m,n.xyz,wo.xyz,wi.xyz),pt_bsdf_pdf(m,n.xyz,wo.xyz,wi.xyz));
+    output[off+1u]=float4(s.wi,s.pdf);
+    output[off+2u]=float4(s.weight,s.etaScale);
+    output[off+3u]=float4(float(s.valid),float(s.delta),f,float(pt_is_delta(m)));
+}

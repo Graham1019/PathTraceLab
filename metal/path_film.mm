@@ -58,18 +58,11 @@ PathFilm::PathFilm(const Context& context, const Scene& scene, const RenderSetti
     const auto pixels = Film::checkedSize(width(), height());
     if (settings.maxDepth < 0 || settings.maxDepth > 256)
         throw std::invalid_argument("Metal maximum scattering depth must be in [0,256]");
-    if (settings.accel != Accel::Brute && settings.accel != Accel::Sah)
-        throw std::invalid_argument("Metal scene traversal supports brute or SAH");
-    if (settings.integrator != Integrator::Bsdf)
-        throw std::invalid_argument("MT2 Metal Film requires BSDF-only integration");
-    for (const auto& material : scene.materials)
-        if (material.type != MaterialType::Lambert)
-            throw std::invalid_argument("MT2 Metal Film supports Lambert scattering");
     auto start = Clock::now();
     trace_ = compute_pipeline(context_, @"pt_trace_paths");
     setup_.pipeline_ms = milliseconds(start);
     start = Clock::now();
-    const auto packed = pack_scene(scene);
+    const auto packed = pack_scene(scene, settings.accel == Accel::Equal ? Accel::Equal : Accel::Sah);
     setup_.pack_bvh_ms = milliseconds(start);
     start = Clock::now();
     scene_ = upload_scene(context_, packed);
@@ -115,7 +108,7 @@ void PathFilm::encode_trace(id<MTLCommandBuffer> command, U32 first_sample, U32 
         {static_cast<U32>(width()), static_cast<U32>(height()), first_sample, batch},
         {static_cast<U32>(settings_.seed), static_cast<U32>(settings_.seed >> 32),
          static_cast<U32>(settings_.maxDepth), static_cast<U32>(settings_.integrator)},
-        {static_cast<U32>(settings_.accel), 0, 0, 0}
+        {static_cast<U32>(settings_.accel), settings_.scene == "pattern" ? 1u : 0u, 0, 0}
     }};
     [encoder setBytes:params.data() length:sizeof(params) atIndex:8];
     [encoder setBuffer:errors_ offset:0 atIndex:9];

@@ -5,6 +5,7 @@
 namespace pt {
 struct CliOptions {
     RenderSettings settings;
+    double exposure = 0;
     std::filesystem::path output = "render.png";
 };
 template<class T> T cli_integer(std::string_view s,T lo,T hi) {
@@ -19,6 +20,17 @@ inline void render_option(CliOptions& options, std::string_view key, std::string
     auto& o = options.settings;
     if(key=="--width") o.width=cli_integer(v,1,16384);
     else if(key=="--height") o.height=cli_integer(v,1,16384);
+    else if(key=="--yaw" || key=="--pitch" || key=="--zoom" || key=="--exposure") {
+        std::size_t used=0;
+        const double value=std::stod(std::string(v),&used);
+        if(used!=v.size() || !std::isfinite(value) || (key=="--zoom" && value<=0) ||
+           (key=="--exposure" && std::abs(value)>32))
+            throw std::invalid_argument("invalid value for "+std::string(key));
+        if(key=="--yaw") o.yaw=value;
+        else if(key=="--pitch") o.pitch=value;
+        else if(key=="--zoom") o.zoom=value;
+        else options.exposure=value;
+    }
     else if(key=="--gallery-roughness") {
         std::size_t used=0;
         o.galleryRoughness=std::stod(std::string(v),&used);

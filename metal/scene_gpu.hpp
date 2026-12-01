@@ -19,7 +19,7 @@ struct GpuScene {
     id<MTLBuffer> info, primitives, nodes, indices, materials, lights;
 };
 
-PackedScene pack_scene(const Scene& scene);
+PackedScene pack_scene(const Scene& scene, Accel tree = Accel::Sah);
 void validate_scene(const PackedScene& scene);
 GpuScene upload_scene(const Context& context, const PackedScene& scene);
 void bind_scene(id<MTLComputeCommandEncoder> encoder, const GpuScene& scene);

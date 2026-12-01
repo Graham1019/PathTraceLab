@@ -50,6 +50,7 @@ jobs:
             stage/bin/pt_metal_cli --probe
             stage/bin/pt_metal_cli --geometry-check
             stage/bin/pt_metal_cli --film-check
+            stage/bin/pt_metal_cli --transport-check
             python3 tests/metal_exports.py stage/bin/pt_metal_cli
             echo "Metal compute, geometry, Film and HDR export probes passed" >> "$GITHUB_STEP_SUMMARY"
           fi

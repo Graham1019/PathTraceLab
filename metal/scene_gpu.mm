@@ -67,8 +67,8 @@ PtF4 rounded_corner(Vec3 v, bool high) {
     return {outward(v.x, high), outward(v.y, high), outward(v.z, high), 0};
 }
 
-void pack_tree(const Scene& source, PackedScene& out) {
-    const Intersector tree(source.primitives, Accel::Sah);
+void pack_tree(const Scene& source, PackedScene& out, Accel tree_mode) {
+    const Intersector tree(source.primitives, tree_mode);
     const auto nodes = tree.nodes();
     const auto indices = tree.indices();
     out.indices.assign(indices.begin(), indices.end());
@@ -155,7 +155,7 @@ id<MTLBuffer> copy_buffer(id<MTLDevice> device, const T* data, std::size_t count
 }
 } // namespace
 
-PackedScene pack_scene(const Scene& source) {
+PackedScene pack_scene(const Scene& source, Accel tree_mode) {
     PackedScene s;
     require(source.primitives.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max()) / 2,
             "scene exceeds CPU BVH index range");
@@ -192,7 +192,7 @@ PackedScene pack_scene(const Scene& source) {
         s.lights.push_back({packed(l.origin, l.area), packed(l.u), packed(l.v), packed(l.normal),
                             {static_cast<U32>(l.firstPrimitive), static_cast<U32>(l.material), 0, 0}});
     }
-    pack_tree(source, s);
+    pack_tree(source, s, tree_mode);
     s.info.counts.y = count32(s.nodes.size());
     s.info.counts.z = count32(s.indices.size());
     return s;

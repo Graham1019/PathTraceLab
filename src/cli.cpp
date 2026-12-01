@@ -8,7 +8,7 @@
 namespace {
 void help() {
     std::cout<<"pt_cli [--headless] --scene pattern|cornell|gallery|lab --width W --height H --spp N --seed N\n"
-               "       --integrator bsdf|nee|mis|normal|albedo|depth --accel brute|equal|sah --gallery-roughness R --time-ms MS --threads N --max-depth N --output name.png|name.pfm\n"
+               "       --integrator bsdf|nee|mis|normal|albedo|depth --accel brute|equal|sah --gallery-roughness R --time-ms MS --threads N --max-depth N --yaw R --pitch R --zoom Z --exposure EV --output name.png|name.pfm\n"
                "Writes sibling PNG, linear PFM and JSON files. Use --version for build identity.\n";
 }
 }
@@ -31,13 +31,13 @@ int run(int argc,char** argv) try {
         std::ostringstream info;
         info<<"{\"scene\":\"pattern\",\"spp\":1,\"width\":"<<o.width<<",\"height\":"<<o.height
             <<",\"source_sha\":\""<<PT_SHA<<"\",\"configuration\":\""<<PT_CONFIG<<"\"}";
-        pt::saveFilm(film,options.output,info.str());
+        pt::saveFilm(film,options.output,info.str(),options.exposure);
         std::cout<<info.str()<<'\n';
     } else {
         pt::Renderer renderer;
         auto frame=renderer.wait(renderer.start(o));
-        auto info=pt::metadata(o,*frame);
-        pt::saveFilm(frame->film,options.output,info);
+        auto info=pt::metadata(o,*frame,options.exposure);
+        pt::saveFilm(frame->film,options.output,info,options.exposure);
         std::cout<<info<<'\n';
     }
     return 0;

@@ -16,7 +16,7 @@ set(library "${CMAKE_CURRENT_BINARY_DIR}/pt.metallib")
 add_custom_command(OUTPUT "${library}"
     COMMAND xcrun --sdk macosx metal -std=macos-metal2.4 -mmacosx-version-min=15.0 -fno-fast-math -c "${shader}" -o "${air}"
     COMMAND xcrun --sdk macosx metallib "${air}" -o "${library}"
-    DEPENDS "${shader}" mt0.metal scene_types.h geometry.metalh path_film.metalh BYPRODUCTS "${air}" VERBATIM)
+    DEPENDS "${shader}" mt0.metal scene_types.h geometry.metalh path_film.metalh bsdf.metalh transport.metalh BYPRODUCTS "${air}" VERBATIM)
 add_custom_target(pt_metallib DEPENDS "${library}")
 add_library(pt_metal STATIC probe.mm scene_gpu.mm first_hit.mm path_film.mm metal_output.mm)
 target_compile_options(pt_metal PUBLIC -fobjc-arc)
@@ -24,7 +24,7 @@ target_include_directories(pt_metal PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJ
 target_compile_definitions(pt_metal PUBLIC PT_CONFIG="$<CONFIG>")
 target_link_libraries(pt_metal PUBLIC pt_core "-framework Foundation" "-framework Metal")
 add_dependencies(pt_metal pt_version pt_metallib)
-add_executable(pt_metal_cli cli.mm geometry_checks.mm film_checks.mm)
+add_executable(pt_metal_cli cli.mm geometry_checks.mm film_checks.mm transport_checks.mm)
 target_link_libraries(pt_metal_cli PRIVATE pt_metal)
 install(TARGETS pt_metal_cli RUNTIME DESTINATION bin)
 if(PT_METAL_VIEWER)

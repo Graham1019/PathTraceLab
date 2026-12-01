@@ -1,0 +1,42 @@
+{
+  "drawable_pixels" : [
+    530,
+    290
+  ],
+  "paused_timer_checks" : 12,
+  "spp" : 96,
+  "configuration" : "Release",
+  "paused_spp" : 8,
+  "exposure_ev" : 0.5,
+  "gpu_errors" : [
+    0,
+    0,
+    0,
+    0
+  ],
+  "backend" : "metal",
+  "max_channel_error" : 0,
+  "tolerance_codes" : 1,
+  "passed" : true,
+  "generation" : 1,
+  "capture_content" : "BGRA8 drawable after Metal display pass",
+  "composited_window" : {
+
+  },
+  "source_sha" : "2d65cd6122ab2bddd141b15385f4b5bf01d9cccc",
+  "max_depth" : 6,
+  "cpu_reference" : "explicit linear Film snapshot and CPU Film::display",
+  "failed_pixels" : 0,
+  "max_inflight_trace_display" : 1,
+  "capture" : "mt2-cornell.png",
+  "integrator" : "bsdf",
+  "seed" : 1,
+  "bright_pixels" : 48070,
+  "trace_submissions" : 24,
+  "presented_time_s" : 251100.01504875007,
+  "pixels_checked" : 153700,
+  "resumed_spp" : 96,
+  "film_bytes" : 3074016,
+  "device" : "Apple M5 Pro",
+  "scene" : "cornell"
+}

@@ -63,15 +63,6 @@ public:
         pass_={};
     }
 };
-Camera orbit(Camera c,const RenderSettings& s) {
-    if(s.yaw==0 && s.pitch==0 && s.zoom==1) return c;
-    auto d=c.eye-c.target;
-    const auto r=length(d)*s.zoom;
-    const auto phi=std::atan2(d.x,d.z)+s.yaw;
-    const auto theta=std::clamp(std::atan2(d.y,std::hypot(d.x,d.z))+s.pitch,-1.56,1.56);
-    c.eye=c.target+Vec3{std::sin(phi)*std::cos(theta),std::sin(theta),std::cos(phi)*std::cos(theta)}*r;
-    return c;
-}
 void check(const RenderSettings& s) {
     Film::checkedSize(s.width,s.height);
     if(s.spp<1||s.spp>10000000||s.threads<1||s.threads>256||s.maxDepth<0||s.maxDepth>256||s.timeMs<0
@@ -85,6 +76,16 @@ struct Job {
     std::atomic<bool> canceled{false};
     Job(RenderSettings v,std::uint64_t g):s(std::move(v)),generation(g){}
 };
+}
+
+Camera orbitCamera(Camera c,const RenderSettings& s) {
+    if(s.yaw==0 && s.pitch==0 && s.zoom==1) return c;
+    auto d=c.eye-c.target;
+    const auto r=length(d)*s.zoom;
+    const auto phi=std::atan2(d.x,d.z)+s.yaw;
+    const auto theta=std::clamp(std::atan2(d.y,std::hypot(d.x,d.z))+s.pitch,-1.56,1.56);
+    c.eye=c.target+Vec3{std::sin(phi)*std::cos(theta),std::sin(theta),std::cos(phi)*std::cos(theta)}*r;
+    return c;
 }
 
 struct Renderer::State {
@@ -127,7 +128,7 @@ struct Renderer::State {
     void run(Job& job) {
         const auto& s=job.s;
         const auto scene=makeScene(s.scene,s.galleryRoughness);
-        const auto camera=orbit(scene.camera,s);
+        const auto camera=orbitCamera(scene.camera,s);
         const Intersector accel(scene.primitives,s.accel);
         Film film(s.width,s.height);
         constexpr int side=16;

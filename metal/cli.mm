@@ -1,6 +1,7 @@
 #include "probe.hpp"
 #include "geometry_checks.hpp"
 #include "film_checks.hpp"
+#include "transport_checks.hpp"
 #include "metal_output.hpp"
 #include "pt/cli_options.hpp"
 #include <chrono>
@@ -64,19 +65,18 @@ int cli(int argc, char** argv) {
     const auto ms = [](auto a, auto b) { return std::chrono::duration<double,std::milli>(b-a).count(); };
     std::string operation, development_shader;
     pt::CliOptions options;
-    options.settings.integrator = pt::Integrator::Bsdf;
     uint32_t batch = 4;
     bool render_options = false, timings = false;
     for (int index = 1; index < argc; ++index) {
         const std::string_view arg = argv[index];
         if (arg == "--help") {
             std::puts("pt_metal_cli [--headless] --scene NAME --width W --height H --spp N --seed N "
-                      "--integrator bsdf --accel brute|sah --max-depth N --output image.png "
+                      "--integrator bsdf|nee|mis|albedo|normal|depth --accel brute|equal|sah --max-depth N --output image.png "
                       "[--batch 1..16] [--timings]\n"
-                      "Device tests: --probe | --geometry-check | --film-check [--development-shader PATH]");
+                      "Device tests: --probe | --geometry-check | --film-check | --transport-check [--development-shader PATH]");
             return 0;
         }
-        if (arg == "--probe" || arg == "--geometry-check" || arg == "--film-check") {
+        if (arg == "--probe" || arg == "--geometry-check" || arg == "--film-check" || arg == "--transport-check") {
             if (!operation.empty()) throw std::invalid_argument("select one Metal operation");
             operation = arg;
         } else if (arg == "--headless" || arg == "--timings") {
@@ -99,10 +99,18 @@ int cli(int argc, char** argv) {
     auto context = pt::metal::open_context(development_shader);
     if (operation == "--geometry-check") return geometry_checks(context);
     if (operation == "--film-check") return film_checks(context);
+    if (operation == "--transport-check") return transport_checks(context);
     if (operation.empty()) {
-        const auto& settings = options.settings;
+        auto& settings = options.settings;
         pt::validateOutput(options.output);
-        const auto scene = pt::makeScene(settings.scene,settings.galleryRoughness);
+        pt::Scene scene;
+        if (settings.scene == "pattern") {
+            settings.spp = 1;
+            scene.camera = {{0,0,2},{0,0,0},{0,1,0},45};
+        } else {
+            scene = pt::makeScene(settings.scene,settings.galleryRoughness);
+            scene.camera = pt::orbitCamera(scene.camera,settings);
+        }
         pt::metal::PathFilm film(context, scene, settings, 1);
         NSMutableArray* passes = timings ? [NSMutableArray array] : nil;
         const auto trace_start = Clock::now();
@@ -119,7 +127,7 @@ int cli(int argc, char** argv) {
         }
         const auto trace_end = Clock::now();
         auto frame = film.snapshot();
-        auto fields = pt::metal::film_metadata(context,settings,frame,0);
+        auto fields = pt::metal::film_metadata(context,settings,frame,options.exposure);
         const auto setup = film.setup();
         fields[@"pack_bvh_ms"] = @(setup.pack_bvh_ms);
         fields[@"upload_ms"] = @(setup.upload_ms);
@@ -130,7 +138,7 @@ int cli(int argc, char** argv) {
         fields[@"batch"] = @(batch);
         if (timings) fields[@"passes"] = passes;
         const auto save_start = Clock::now();
-        pt::metal::save_snapshot(frame, options.output, fields, 0);
+        pt::metal::save_snapshot(frame, options.output, fields, options.exposure);
         fields[@"save_wall_ms"] = @(ms(save_start,Clock::now()));
         fields[@"cli_wall_ms"] = @(ms(start,Clock::now()));
         print_json(fields);
