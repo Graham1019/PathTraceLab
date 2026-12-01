@@ -195,6 +195,7 @@ void recordFrame(const State &state, MTKView *view) {
         @"os": NSProcessInfo.processInfo.operatingSystemVersionString,
         @"window_points": @[@(view.bounds.size.width), @(view.bounds.size.height)],
         @"drawable_pixels": @[@(width), @(height)], @"presented_time_s": @(frame.presentation->time.load()),
+        @"presents_with_transaction": @(view.presentsWithTransaction),
         @"capture": @"rendered drawable BGRA8Unorm, blit before present; content only",
         @"png": @"mt0-metal-window.png", @"submissions": @(state.submissions),
         @"pixels_checked": @(uint64_t(width) * height), @"tolerance_unorm_codes": @1,
@@ -286,6 +287,9 @@ int runWindow(const std::string &shader, const std::filesystem::path &output) {
     window.delegate = delegate;
     MTKView *view = [[MTKView alloc] initWithFrame:bounds device:state->context.device];
     view.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
+    // This queue presents its drawable through MTLCommandBuffer, outside a CA transaction.
+    view.presentsWithTransaction = NO;
+    view.colorspace = NSColorSpace.sRGBColorSpace.CGColorSpace;
     view.framebufferOnly = state->evidence == nil;
     view.paused = YES;
     view.enableSetNeedsDisplay = NO;
