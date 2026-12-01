@@ -8,11 +8,13 @@
 
 namespace pt {
 namespace {
+[[noreturn]] void pathError(const std::string& problem, uint64_t pixel, uint64_t sample, int bounce) {
+    throw std::runtime_error(problem + " at pixel " + std::to_string(pixel) +
+        ", sample " + std::to_string(sample) + ", bounce " + std::to_string(bounce));
+}
+
 void checkFinite(Vec3 value, uint64_t pixel, uint64_t sample, int bounce, const char* quantity) {
-    if (!finite(value)) {
-        throw std::runtime_error(std::string("non-finite ") + quantity + " at pixel " +
-            std::to_string(pixel) + ", sample " + std::to_string(sample) + ", bounce " + std::to_string(bounce));
-    }
+    if (!finite(value)) pathError(std::string("non-finite ") + quantity,pixel,sample,bounce);
 }
 
 double powerWeight(double p, double other) {
@@ -59,6 +61,8 @@ Vec3 sampleDirect(const Scene& scene, const Intersector* accel, const Hit& hit, 
 
 Vec3 radiance(const Scene& scene, const Intersector* accel, const Ray& primary, uint64_t pixel,
               uint64_t sample, uint64_t seed, int maxDepth, Integrator integrator, PathStats& stats) {
+    checkFinite(primary.origin,pixel,sample,0,"ray origin");
+    checkFinite(primary.direction,pixel,sample,0,"ray direction");
     Vec3 result{}, beta{1,1,1}, previousPosition{};
     double previousPdf = 0;
     bool previousDelta = true;
@@ -76,6 +80,10 @@ Vec3 radiance(const Scene& scene, const Intersector* accel, const Ray& primary, 
             break;
         }
         const auto& mat = scene.materials.at(hit.material);
+        if (mat.type == MaterialType::Metal && !(mat.roughness >= 0 && mat.roughness <= 1))
+            pathError("metal roughness outside [0,1]",pixel,sample,bounce);
+        if (mat.type == MaterialType::Glass && !(mat.ior > 0 && std::isfinite(mat.ior)))
+            pathError("invalid dielectric IOR",pixel,sample,bounce);
         checkFinite(mat.color,pixel,sample,bounce,"material color");
         checkFinite(mat.emission,pixel,sample,bounce,"material emission");
         const Vec3 n = hit.frontFace ? hit.normal : -hit.normal;

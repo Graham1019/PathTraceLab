@@ -21,3 +21,9 @@ Debug 五项 CTest 通过。独立面积积分 2.18605，四 seed 的 BSDF/NEE/M
 ## PT4
 
 Debug 六项 CTest 通过。Release 生成 72×54、12 spp 的 gallery（artifacts/pt4/gallery.png）。build/release/test_transport_bsdf 验证双向 Fresnel、临界角、球体两界面和 delta 后命中灯。粗糙度 0.55 的红通道能量采样 0.72725、独立积分 0.72649。三组完整参数、材料近似与场景说明见 transport-materials.md。恢复时用 ctest --preset debug -R transport_bsdf 检查材质。
+
+## PT5
+
+Debug 七项 CTest 通过；build/tsan 中单独的 parallel 测试通过。tests/parallel.cpp 对比逐样本串行枚举、一线程与五线程逆序 tile 的所有 double 像素和计数，阻塞旧 pass 在新 generation 开始后发布，再阻塞新 pass 独立观察空的发布槽。增加非有限主光线/材质参数定位与 GGX 掠射数值用例。
+
+真实窗口回归首轮失败，记录鼠标落点后确认 ImGui 在下一帧消费滚轮事件。补足事件帧后，图像内的拖动/滚轮、侧栏捕获、暂停、继续、曝光、切场景/Film 尺寸、窗口 resize/最小化/恢复与渲染中退出全部通过。命令同 PT0，证据目录为 artifacts/pt5-window；结果见 evidence/pt5-window.json。恢复时先复跑 parallel，再持共享锁重跑 viewer 回归。

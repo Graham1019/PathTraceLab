@@ -1,4 +1,5 @@
 #include "viewer_window.hpp"
+#include "pt_version.hpp"
 
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_opengl3.h>
@@ -95,22 +96,33 @@ Size Window::logicalSize() const {
     return size;
 }
 
-void Window::beginFrame() {
+void Window::beginFrame(const PointerEvent* input) {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
+    if (input) {
+        auto& io = ImGui::GetIO();
+        io.AddMousePosEvent(input->position.x, input->position.y);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, input->down);
+        if (input->wheel) io.AddMouseWheelEvent(0, input->wheel);
+    }
     ImGui::NewFrame();
 }
 
 void Window::upload(const Film& film, double exposure) {
-    auto pixels = film.display(exposure);
+    uploadPixels({film.width(), film.height()}, film.display(exposure));
+}
+
+void Window::uploadPixels(Size size, const std::vector<unsigned char>& pixels) {
+    if (!size.drawable() || pixels.size() != size_t(size.width) * size.height * 3)
+        throw std::runtime_error("invalid RGB8 texture dimensions");
     glBindTexture(GL_TEXTURE_2D, texture_);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    if (textureSize_.width != film.width() || textureSize_.height != film.height()) {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, film.width(), film.height(), 0,
+    if (textureSize_.width != size.width || textureSize_.height != size.height) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, size.width, size.height, 0,
                      GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
-        textureSize_ = {film.width(), film.height()};
+        textureSize_ = {size.width, size.height};
     } else {
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, film.width(), film.height(),
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, size.width, size.height,
                         GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
     }
     glCheck("RGB8 upload");
@@ -197,35 +209,28 @@ void verifyPattern(Window& window, const fs::path& directory) {
     log.close();
 }
 
-static void showPattern(Window& window) {
-    const Film pattern = Film::testPattern(160, 120);
-    window.upload(pattern, 0);
-    while (!glfwWindowShouldClose(window.handle())) {
-        glfwPollEvents();
-        if (!window.framebuffer().drawable() || glfwGetWindowAttrib(window.handle(), GLFW_ICONIFIED)) {
-            glfwWaitEventsTimeout(0.1);
-            continue;
-        }
-        window.beginFrame();
-        window.image(*ImGui::GetBackgroundDrawList(), {0, 0}, ImGui::GetIO().DisplaySize);
-        window.draw();
-        window.swap();
-    }
-}
-
 } // namespace pt::viewer
 
 int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--help") {
-            std::cout << "pt_viewer [--self-test DIRECTORY]\n";
+            std::cout << "pt_viewer [--self-test DIRECTORY | --version]\n";
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--version") {
+            std::cout << PT_SHA << ' ' << PT_CONFIG << '\n';
             return 0;
         }
         if (argc != 1 && !(argc == 3 && std::string_view(argv[1]) == "--self-test"))
             throw std::invalid_argument("expected --self-test DIRECTORY or no arguments");
         pt::viewer::Window window;
-        if (argc == 3) pt::viewer::verifyPattern(window, argv[2]);
-        else pt::viewer::showPattern(window);
+        if (argc == 3) {
+            fs::path directory(argv[2]);
+            pt::viewer::verifyPattern(window, directory);
+            pt::viewer::interactive(window, &directory);
+        } else {
+            pt::viewer::interactive(window, nullptr);
+        }
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "pt_viewer: " << error.what() << '\n';

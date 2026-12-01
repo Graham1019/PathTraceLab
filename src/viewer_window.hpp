@@ -14,6 +14,12 @@ struct Size {
     bool drawable() const { return width > 0 && height > 0; }
 };
 
+struct PointerEvent {
+    ImVec2 position;
+    bool down{};
+    float wheel{};
+};
+
 class Window {
 public:
     Window();
@@ -23,8 +29,9 @@ public:
     GLFWwindow* handle() const { return window_; }
     Size framebuffer() const;
     Size logicalSize() const;
-    void beginFrame();
+    void beginFrame(const PointerEvent* input = nullptr);
     void upload(const Film& film, double exposure);
+    void uploadPixels(Size size, const std::vector<unsigned char>& pixels);
     void image(ImDrawList& draw, ImVec2 topLeft, ImVec2 bottomRight) const;
     void draw();
     void swap();
@@ -39,6 +46,7 @@ private:
 
 void saveFramebuffer(const std::filesystem::path& path, Size size,
                      const std::vector<unsigned char>& pixels);
+void interactive(Window& window, const std::filesystem::path* validationDirectory);
 void verifyPattern(Window& window, const std::filesystem::path& directory);
 
 } // namespace pt::viewer

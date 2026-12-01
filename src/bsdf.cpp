@@ -28,9 +28,20 @@ double distribution(double nh, double alpha) {
     return a2 / (pi*denom*denom);
 }
 
-double smithG1(double cosine, double alpha) {
+// Smith G1(c) / (2c), avoiding the cancelling cosines at grazing incidence.
+double smithFactor(double cosine, double alpha) {
     const double c2 = cosine*cosine;
-    return 2*cosine / (cosine + std::sqrt(c2 + alpha*alpha*std::max(0.,1-c2)));
+    return 1 / (cosine + std::sqrt(c2 + alpha*alpha*std::max(0.,1-c2)));
+}
+
+struct HalfVector { Vec3 normal; double cosOH; };
+
+HalfVector halfway(Vec3 wo, Vec3 wi) {
+    const Vec3 sum = wo+wi;
+    const double len = std::hypot(sum.x,sum.y,sum.z);
+    // For unit wi and wo, dot(wo,h) equals |wo+wi|/2. The latter
+    // avoids subtracting nearly opposite tangential components at grazing.
+    return {sum/len,len*0.5};
 }
 
 Vec3 reflect(Vec3 wo, Vec3 normal) {
@@ -70,21 +81,19 @@ Vec3 evaluateBsdf(const Material& m, Vec3 n, Vec3 wo, Vec3 wi) {
     const double no = dot(n,wo), ni = dot(n,wi);
     if (no <= 0 || ni <= 0 || isDelta(m)) return {};
     if (m.type == MaterialType::Lambert) return m.color / pi;
-    const Vec3 h = normalized(wi+wo);
+    const auto h = halfway(wo,wi);
     const double alpha = m.roughness*m.roughness;
-    const double nh = std::clamp(dot(n,h),0.,1.);
-    return schlick(m.color,dot(wo,h)) * (distribution(nh,alpha)*smithG1(no,alpha)*smithG1(ni,alpha)/(4*no*ni));
+    const double nh = std::clamp(dot(n,h.normal),0.,1.);
+    return schlick(m.color,h.cosOH) * (distribution(nh,alpha)*smithFactor(no,alpha)*smithFactor(ni,alpha));
 }
 
 double pdfBsdf(const Material& m, Vec3 n, Vec3 wo, Vec3 wi) {
     const double ni = dot(n,wi);
     if (dot(n,wo)<=0 || ni<=0 || isDelta(m)) return 0;
     if (m.type == MaterialType::Lambert) return ni / pi;
-    const Vec3 h = normalized(wi+wo);
-    const double nh = std::clamp(dot(n,h),0.,1.);
-    const double oh = dot(wo,h);
-    if (oh<=0) return 0;
-    return distribution(nh,m.roughness*m.roughness)*nh/(4*oh);
+    const auto h = halfway(wo,wi);
+    const double nh = std::clamp(dot(n,h.normal),0.,1.);
+    return distribution(nh,m.roughness*m.roughness)*nh/(4*h.cosOH);
 }
 
 BsdfSample sampleBsdf(const Material& m, Vec3 n, bool frontFace, Vec3 wo, double u, double v, double component) {

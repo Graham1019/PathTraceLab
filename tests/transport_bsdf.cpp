@@ -4,6 +4,8 @@
 #include <cmath>
 #include <iostream>
 #include <numbers>
+#include <limits>
+#include <string>
 #include <stdexcept>
 
 namespace {
@@ -57,6 +59,27 @@ void testClosedGlassSphere() {
     }
 }
 
+void testInvalidInputs() {
+    Scene s;
+    s.materials.push_back({{1,1,1},{},MaterialType::Metal,0.5});
+    s.primitives.push_back(Primitive::sphere({0,0,0},1,0));
+    const double nan=std::numeric_limits<double>::quiet_NaN();
+    const auto rejected=[&](Ray ray) {
+        PathStats stats{};
+        try { radiance(s,nullptr,ray,8,19,3,2,Integrator::Mis,stats); }
+        catch (const std::runtime_error& e) {
+            return std::string(e.what()).find("pixel 8, sample 19, bounce 0")!=std::string::npos;
+        }
+        return false;
+    };
+    require(rejected({{0,2,0},{0,nan,0}}),"non-finite ray location");
+    s.materials[0].roughness=nan;
+    require(rejected({{0,2,0},{0,-1,0}}),"non-finite roughness location");
+    s.materials[0].type=MaterialType::Glass;
+    s.materials[0].ior=nan;
+    require(rejected({{0,2,0},{0,-1,0}}),"non-finite IOR location");
+}
+
 void testMetal(double roughness, double cosine) {
     const Material m{{0.83,0.55,0.29},{},MaterialType::Metal,roughness};
     const Vec3 n{0,1,0};
@@ -88,6 +111,21 @@ void testMetal(double roughness, double cosine) {
     std::cout<<"roughness "<<roughness<<" cosO "<<cosine<<" sampled "<<sampled.x<<" integral "<<integral.x<<" accepted "<<valid/samples<<" PDF mass "<<pdfIntegral<<"\n";
 }
 
+void testRoughnessBoundary() {
+    Material m{{0.8,0.6,0.2},{},MaterialType::Metal,0.02};
+    const Vec3 n{0,1,0};
+    const double alpha=m.roughness*m.roughness;
+    const double expected=1/(4*std::numbers::pi*alpha*alpha);
+    require(close(pdfBsdf(m,n,n,n)/expected,1),"minimum continuous roughness PDF");
+    require(close(evaluateBsdf(m,n,n,n).x/(0.8*expected),1),"minimum continuous roughness Eval");
+    const Vec3 grazing{1,1e-190,0};
+    const Vec3 mirror{-1,1e-190,0};
+    require(close(pdfBsdf(m,n,grazing,mirror)*grazing.y/expected,1),"grazing half-vector length");
+    require(finite(evaluateBsdf(m,n,grazing,mirror)),"grazing Smith factors");
+    m.roughness=std::nextafter(0.02,0.);
+    require(isDelta(m) && pdfBsdf(m,n,n,n)==0,"explicit roughness boundary");
+}
+
 void testDeltaEmitter() {
     Scene s;
     s.materials.push_back({{0.9,0.8,0.7},{},MaterialType::Metal,0.01});
@@ -104,9 +142,11 @@ void testDeltaEmitter() {
 
 int main() {
     testGlass();
+    testInvalidInputs();
     testClosedGlassSphere();
     testMetal(0.3,0.7);
     testMetal(0.55,1);
     testMetal(0.85,0.24);
+    testRoughnessBoundary();
     testDeltaEmitter();
 }

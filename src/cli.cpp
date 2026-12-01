@@ -1,17 +1,13 @@
 #include "pt/film.hpp"
 #include "pt_version.hpp"
-#include "pt/transport.hpp"
+#include "pt/render.hpp"
 #include <charconv>
 #include <iostream>
 #include <sstream>
 #include <string_view>
 namespace {
 struct Options {
-    int width=160,height=120,spp=8,threads=1,depth=6;
-    std::uint64_t seed=1;
-    std::string scene="cornell";
-    pt::Accel accel=pt::Accel::Sah;
-    pt::Integrator integrator=pt::Integrator::Mis;
+    pt::RenderSettings settings;
     std::filesystem::path output="render.png";
 };
 template<class T> T integer(std::string_view s,T lo,T hi) {
@@ -22,12 +18,13 @@ template<class T> T integer(std::string_view s,T lo,T hi) {
 }
 void help() {
     std::cout<<"pt_cli [--headless] --scene pattern|cornell|gallery|lab --width W --height H --spp N --seed N\n"
-               "       --integrator bsdf|nee|mis|normal|albedo|depth --accel brute|equal|sah --threads N --max-depth N --output name.png|name.pfm\n"
+               "       --integrator bsdf|nee|mis|normal|albedo|depth --accel brute|equal|sah --time-ms MS --threads N --max-depth N --output name.png|name.pfm\n"
                "Writes sibling PNG, linear PFM and JSON files. Use --version for build identity.\n";
 }
 }
-int main(int argc,char** argv) try {
-    Options o;
+int run(int argc,char** argv) try {
+    Options options;
+    auto& o=options.settings;
     for(int i=1;i<argc;++i) {
         std::string_view key=argv[i];
         if(key=="--help") { help(); return 0; }
@@ -37,9 +34,10 @@ int main(int argc,char** argv) try {
         std::string_view v=argv[++i];
         if(key=="--width") o.width=integer(v,1,16384);
         else if(key=="--height") o.height=integer(v,1,16384);
+        else if(key=="--time-ms") o.timeMs=integer(v,1,86400000);
         else if(key=="--spp") o.spp=integer(v,1,10000000);
         else if(key=="--threads") o.threads=integer(v,1,256);
-        else if(key=="--max-depth") o.depth=integer(v,0,256);
+        else if(key=="--max-depth") o.maxDepth=integer(v,0,256);
         else if(key=="--seed") o.seed=integer<std::uint64_t>(v,0,UINT64_MAX);
         else if(key=="--scene") o.scene=v;
         else if(key=="--accel") {
@@ -57,30 +55,39 @@ int main(int argc,char** argv) try {
             else if(v=="depth") o.integrator=pt::Integrator::Depth;
             else throw std::invalid_argument("unknown integrator");
         }
-        else if(key=="--output") o.output=std::filesystem::u8path(v);
+        else if(key=="--output") options.output=std::filesystem::path(std::u8string(v.begin(),v.end()));
         else throw std::invalid_argument("unknown option: "+std::string(key));
     }
     pt::Film::checkedSize(o.width,o.height);
-    pt::validateOutput(o.output);
-    pt::Film film(o.width,o.height);
-    pt::PathStats stats;
-    if(o.scene=="pattern") film=pt::Film::testPattern(o.width,o.height);
-    else {
-        auto scene=pt::makeScene(o.scene);
-        pt::Intersector accel(scene.primitives,o.accel);
-        for(int y=0;y<o.height;++y) for(int x=0;x<o.width;++x) {
-            const std::uint64_t pixel=std::uint64_t(y)*o.width+x;
-            for(int i=0;i<o.spp;++i) {
-                auto ray=scene.camera.ray((x+pt::sample1D(pixel,i,0,o.seed))/o.width,
-                    (y+pt::sample1D(pixel,i,1,o.seed))/o.height,double(o.width)/o.height);
-                film.add(x,y,pt::radiance(scene,&accel,ray,pixel,i,o.seed,o.depth,o.integrator,stats));
-            }
-        }
+    pt::validateOutput(options.output);
+    if(o.scene=="pattern") {
+        auto film=pt::Film::testPattern(o.width,o.height);
+        std::ostringstream info;
+        info<<"{\"scene\":\"pattern\",\"spp\":1,\"width\":"<<o.width<<",\"height\":"<<o.height
+            <<",\"source_sha\":\""<<PT_SHA<<"\",\"configuration\":\""<<PT_CONFIG<<"\"}";
+        pt::saveFilm(film,options.output,info.str());
+        std::cout<<info.str()<<'\n';
+    } else {
+        pt::Renderer renderer;
+        auto frame=renderer.wait(renderer.start(o));
+        auto info=pt::metadata(o,*frame);
+        pt::saveFilm(frame->film,options.output,info);
+        std::cout<<info<<'\n';
     }
-    std::ostringstream json;
-    json<<"{\"scene\":\""<<o.scene<<"\",\"spp\":"<<(o.scene=="pattern"?1:o.spp)<<",\"width\":"<<o.width<<",\"height\":"<<o.height
-        <<",\"source_sha\":\""<<PT_SHA<<"\",\"configuration\":\""<<PT_CONFIG<<"\"}";
-    pt::saveFilm(film,o.output,json.str());
-    std::cout<<json.str()<<'\n';
     return 0;
 } catch(const std::exception& e) { std::cerr<<"pt_cli: "<<e.what()<<'\n'; return 1; }
+
+#ifdef _WIN32
+int wmain(int argc,wchar_t** argv) {
+    std::vector<std::string> args;
+    std::vector<char*> pointers;
+    for(int i=0;i<argc;++i) {
+        auto bytes=std::filesystem::path(argv[i]).u8string();
+        args.emplace_back(bytes.begin(),bytes.end());
+    }
+    for(auto& arg:args) pointers.push_back(arg.data());
+    return run(argc,pointers.data());
+}
+#else
+int main(int argc,char** argv) { return run(argc,argv); }
+#endif

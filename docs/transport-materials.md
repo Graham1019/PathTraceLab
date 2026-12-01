@@ -19,3 +19,5 @@ The glass tests check Fresnel 0.04 at both normal interfaces, Snell's law from e
 | 0.85 | 0.24 | 0.51547 | 0.51943 | 0.53765 | 0.53957 |
 
 Independent implementation informed by [PBRT 4e, Dielectric BSDF](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF) and [Conductor BRDF](https://pbr-book.org/4ed/Reflection_Models/Conductor_BRDF).
+
+The boundary tests evaluate roughness 0.02 at normal incidence (direction PDF 497,359.197), the immediately smaller representable roughness as a mirror, and opposing directions at cos(theta) = 1e-190. The half-vector uses a scaled norm and Smith factors cancel the matching cosine denominator algebraically. Invalid primary-ray components, roughness and IOR are reported with pixel, sample and bounce.
