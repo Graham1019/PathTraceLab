@@ -14,7 +14,7 @@ set(shader "${CMAKE_CURRENT_SOURCE_DIR}/mt0.metal")
 set(air "${CMAKE_CURRENT_BINARY_DIR}/pt.air")
 set(library "${CMAKE_CURRENT_BINARY_DIR}/pt.metallib")
 add_custom_command(OUTPUT "${library}"
-    COMMAND xcrun --sdk macosx metal -std=metal2.4 -mmacosx-version-min=15.0 -fno-fast-math -c "${shader}" -o "${air}"
+    COMMAND xcrun --sdk macosx metal -std=macos-metal2.4 -mmacosx-version-min=15.0 -fno-fast-math -c "${shader}" -o "${air}"
     COMMAND xcrun --sdk macosx metallib "${air}" -o "${library}"
     DEPENDS "${shader}" BYPRODUCTS "${air}" VERBATIM)
 add_custom_target(pt_metallib DEPENDS "${library}")

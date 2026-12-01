@@ -27,6 +27,7 @@ std::runtime_error errorFrom(NSString *operation, NSError *error) {
 
 struct Presentation {
     std::atomic<double> time{0};
+    std::atomic<bool> called{false};
 };
 
 struct Frame {
@@ -47,7 +48,10 @@ struct State {
     bool closing = false;
     bool redraw = true;
     bool passed = false;
-    unsigned submissions = 0;
+    unsigned submissions = 0, drawAttempts = 0, drawCallbacks = 0, missingDrawables = 0;
+    unsigned retries = 0, zeroTimeCallbacks = 0;
+    NSInteger lastCommandStatus = -1;
+    NSUInteger lastDrawableID = 0;
     std::string error;
     std::unique_ptr<Frame> frame;
 };
@@ -74,7 +78,11 @@ void submit(State &state, MTKView *view) {
 
     MTLRenderPassDescriptor *pass = view.currentRenderPassDescriptor;
     id<CAMetalDrawable> drawable = view.currentDrawable;
-    if (!pass || !drawable) return;
+    if (!pass || !drawable) {
+        ++state.missingDrawables;
+        return;
+    }
+    state.lastDrawableID = drawable.drawableID;
 
     const NSUInteger width = drawable.texture.width, height = drawable.texture.height;
     const NSUInteger maxBuffer = state.context.device.maxBufferLength;
@@ -119,7 +127,10 @@ void submit(State &state, MTKView *view) {
         [blit endEncoding];
         // The callback owns only this receipt. It can outlive the view or its delegate.
         auto receipt = frame->presentation;
-        [drawable addPresentedHandler:^(id<MTLDrawable> shown) { receipt->time.store(shown.presentedTime); }];
+        [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
+            receipt->time.store(shown.presentedTime);
+            receipt->called.store(true);
+        }];
     }
     [commands presentDrawable:drawable];
     frame->commands = commands;
@@ -201,6 +212,7 @@ void poll(State &state, MTKView *view) {
     if (!state.frame) return;
     const auto &frame = *state.frame;
     const auto status = frame.commands.status;
+    state.lastCommandStatus = status;
     if (status == MTLCommandBufferStatusError) throw errorFrom(@"Metal display command", frame.commands.error);
     if (status != MTLCommandBufferStatusCompleted) return;
     if (state.evidence) {
@@ -210,6 +222,8 @@ void poll(State &state, MTKView *view) {
         } else if (Clock::now() - frame.submitted < std::chrono::seconds(2)) {
             return;
         } else {
+            ++state.retries;
+            if (frame.presentation->called.load()) ++state.zeroTimeCallbacks;
             // A drawable acquired while the window was becoming visible can be dropped.
             state.redraw = true;
         }
@@ -230,6 +244,7 @@ void poll(State &state, MTKView *view) {
 }
 - (void)drawInMTKView:(MTKView *)view {
     try {
+        ++state->drawCallbacks;
         submit(*state, view);
     } catch (const std::exception &error) {
         state->error = error.what();
@@ -256,7 +271,7 @@ int runWindow(const std::string &shader, const std::filesystem::path &output) {
     }
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-    [NSApp finishLaunching];
+
 
     // AppKit and MetalKit both hold weak delegate references.
     __attribute__((objc_precise_lifetime)) PTProbeWindowDelegate *delegate = [PTProbeWindowDelegate new];
@@ -285,27 +300,68 @@ int runWindow(const std::string &shader, const std::filesystem::path &output) {
     quit.target = window;
     NSApp.mainMenu = menu;
     [window center];
-    [window makeKeyAndOrderFront:nil];
-    if (@available(macOS 14.0, *)) [NSApp activate];
-    else [NSApp activateIgnoringOtherApps:YES];
+    // AppKit commits its layer tree and updates window visibility on its main event loop.
+    // Ordering after the loop starts also works when launching a bare executable from a shell.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (@available(macOS 14.0, *)) [NSApp activate];
+        else [NSApp activateIgnoringOtherApps:YES];
+        [window makeKeyAndOrderFront:nil];
+        [window orderFrontRegardless];
+    });
 
     const auto deadline = Clock::now() + std::chrono::seconds(20);
-    while (!state->closing && !state->passed && state->error.empty()) {
-        @autoreleasepool {
-            NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
-                                                untilDate:[NSDate dateWithTimeIntervalSinceNow:state->frame ? 0.01 : 0.12]
-                                                   inMode:NSDefaultRunLoopMode dequeue:YES];
-            if (event) [NSApp sendEvent:event];
-            [NSApp updateWindows];
-            try {
-                poll(*state, view);
-                if (state->redraw && !state->frame && !state->closing && !window.miniaturized &&
-                    (window.occlusionState & NSWindowOcclusionStateVisible)) [view draw];
-            } catch (const std::exception &error) {
-                state->error = error.what();
+    NSTimer *ticker = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+        try {
+            poll(*state, view);
+            // Window visibility may lag the first layer transaction. Rendering a bounded first
+            // frame allows that transaction to start even before an occlusion notification.
+            if (state->redraw && !state->frame && !state->closing && !window.miniaturized &&
+                window.visible && (state->submissions == 0 || state->evidence ||
+                                   (window.occlusionState & NSWindowOcclusionStateVisible))) {
+                ++state->drawAttempts;
+                [view draw];
             }
-            if (state->evidence && Clock::now() > deadline && !state->passed && state->error.empty())
-                state->error = "timed out waiting for a visible completed Metal drawable";
+        } catch (const std::exception &error) {
+            state->error = error.what();
+        }
+        if (state->evidence && Clock::now() > deadline && !state->passed && state->error.empty())
+            state->error = "timed out waiting for a visible completed Metal drawable";
+        if (state->closing || state->passed || !state->error.empty()) {
+            [timer invalidate];
+            [NSApp stop:nil];
+            // stop: takes effect at the end of an AppKit event, including when called by a timer.
+            [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                        location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0
+                        context:nil subtype:0 data1:0 data2:0] atStart:NO];
+        }
+    }];
+    [NSRunLoop.mainRunLoop addTimer:ticker forMode:NSRunLoopCommonModes];
+    [NSApp run];
+    [ticker invalidate];
+    if (state->evidence && !state->passed) {
+        auto receipt = state->frame ? state->frame->presentation : nullptr;
+        if (state->error.empty()) state->error = "probe window closed before presentation";
+        NSDictionary *diagnostics = @{
+            @"source_sha": @PT_SHA, @"backend": @"metal", @"passed": @NO,
+            @"error": [NSString stringWithUTF8String:state->error.c_str()],
+            @"device": state->context.device.name, @"screens": @(NSScreen.screens.count),
+            @"app_active": @(NSApp.active), @"window_visible": @(window.visible),
+            @"window_number": @(window.windowNumber), @"window_key": @(window.keyWindow),
+            @"window_minimized": @(window.miniaturized), @"occlusion_state": @(window.occlusionState),
+            @"occlusion_visible": @((window.occlusionState & NSWindowOcclusionStateVisible) != 0),
+            @"window_points": @[@(view.bounds.size.width), @(view.bounds.size.height)],
+            @"drawable_pixels": @[@(view.drawableSize.width), @(view.drawableSize.height)],
+            @"draw_attempts": @(state->drawAttempts), @"delegate_callbacks": @(state->drawCallbacks),
+            @"missing_drawables": @(state->missingDrawables), @"submitted": @(state->submissions),
+            @"last_drawable_id": @(state->lastDrawableID), @"last_command_status": @(state->lastCommandStatus),
+            @"dropped_or_unacknowledged_retries": @(state->retries),
+            @"zero_timestamp_callbacks_on_retry": @(state->zeroTimeCallbacks),
+            @"active_frame_received_callback": @(receipt && receipt->called.load()),
+            @"active_frame_presented_time": @(receipt ? receipt->time.load() : 0)};
+        NSData *json = [NSJSONSerialization dataWithJSONObject:diagnostics options:NSJSONWritingPrettyPrinted error:nullptr];
+        if (json) {
+            std::cerr.write(static_cast<const char *>(json.bytes), json.length) << '\n';
+            writeData(json, state->evidence, @"mt0-metal-window-failure.json");
         }
     }
     view.delegate = nil;
