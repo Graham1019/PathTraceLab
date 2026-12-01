@@ -11,3 +11,5 @@
 | PT6 | 三场景证据、性能与收敛、可移动包与冻结 |
 
 GPU compute 为后续研究方向。本轮验收由用户完成。
+
+PT0–PT6 已在累计分支完成、验证并冻结。阶段提交和恢复入口见 [自主开发记录](docs/AUTONOMOUS_PROGRESS.md)。[验收清单](docs/USER_ACCEPTANCE.md) 等待用户。

@@ -31,3 +31,19 @@ Debug 七项 CTest 通过；build/tsan 中单独的 parallel 测试通过。test
 ## PT6 源码冻结
 
 核对材质更改路径时加入展台铜球粗糙度控制与世代重置回归，参数写入 JSON 可从 CLI 复现。冻结收敛实验脚本、包格式、两个桌面原生构建任务及 Unicode 路径的三场景 smoke。输出改为同目录暂存后串行发布，PFM 溢出与不可变文件的重命名失败均验证保留旧组。构建用本阶段源码提交 SHA 标识，最终仅补充证据与交付文档。恢复时先检查本源码提交的五个 CI 作业，再用 scripts/package.py verify 核对 ZIP。
+
+## 交付与恢复
+
+源码与运行包固定为 d214332423afad2fcedd60cb4da252de940d7619。本节所在提交仅补充文档、参数记录和实际图像。后续文档 HEAD 的 CI 可重新构建并内嵌自己的 SHA；上列包和性能数据始终对应 d2143324。构建制品位于忽略目录和 private Actions，不纳入 Git。
+
+| 阶段 | 分支源码检查点 | 自动验证 | 用户验收 | 合并 |
+|---|---|---|---|---|
+| PT0 | ef198f1 已推送 | 通过，含 Mac 真实像素 | Pending | 待用户决定 |
+| PT1 | 0aebe68 已推送 | 通过，含间接光探针 | Pending | 待用户决定 |
+| PT2 | 0708238 已推送 | 通过，含解析与射线对照 | Pending | 待用户决定 |
+| PT3 | 1930fa5 已推送 | 通过，含参考均值与三个负例 | Pending | 待用户决定 |
+| PT4 | 5a6c717 已推送 | 通过，含界面与能量积分 | Pending | 待用户决定 |
+| PT5 | be6f773 已推送 | 通过，含 TSan 与窗口交互 | Pending | 待用户决定 |
+| PT6 | d214332 已推送 | 40 次实验、5 个 CI 作业、两个原生包和 Mac 真实窗口通过 | Pending | 待用户决定 |
+
+启动与验收的第一步是解压 VALIDATION 中的对应包，运行 bin/pt_viewer 并打开 USER_ACCEPTANCE。恢复开发则先检出源码冻结点，执行 release 预设和 ctest --preset release，再比对 docs/evidence/ 中的结果。累计 [Draft PR #1](https://github.com/Graham1019/PathTraceLab/pull/1) 指向 main。
