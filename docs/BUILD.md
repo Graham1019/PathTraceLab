@@ -35,7 +35,7 @@ ctest --test-dir build/tsan -R '^parallel$' --output-on-failure
 
 ## Apple Silicon 原生 Metal
 
-解压 Metal ZIP 后，从包根目录运行以下命令。第一条启动普通窗口，关闭窗口后可依次运行两条数值命令。包内 `pt_cli` 提供同源 CPU 对照。每次保存都会写出同名 PNG、PFM 和参数 JSON。[可移动包与清单](metal-package.md) · [窗口快捷键](metal-viewer.md)
+解压 Metal ZIP 后，从包根目录运行以下命令。第一条启动普通窗口，关闭窗口后可依次运行两条数值命令。包内 `pt_cli` 提供同源 CPU 对照。每次保存都会写出同名 PNG、PFM 和参数 JSON。Metal 包内的 `docs/metal-package.md` 列出文件清单，`docs/metal-viewer.md` 列出窗口快捷键。
 
 ```sh
 python3 scripts/with_lab_lock.py gpu -- bin/pt_metal_viewer

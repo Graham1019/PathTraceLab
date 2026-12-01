@@ -1,6 +1,6 @@
 # Metal 扩展 · 用户人工验收
 
-以下各项由使用者亲自操作后记录结果。请填写测试日期、设备、包内 `pt_metal_cli --version` 输出及发现问题时的步骤。MT0 的阶段制品提供棋盘窗口与 ABI 探针；表中列出各项需要的后续功能。阶段自检可查 [MT0 运行记录](metal-mt0.md)。
+以下各项由使用者亲自操作后记录结果。请填写测试日期、设备、包内 `pt_metal_cli --version` 输出及发现问题时的步骤。当前 Metal 包包含完整的 CLI 和原生窗口。自动运行的结果见[验证入口](https://github.com/Graham1019/PathTraceLab/blob/feat/mt0-mt6-metal-backend/docs/VALIDATION.md)，请在下表记录自己的操作。
 
 | 状态 | 所需阶段 | 操作 | 预期 |
 |---|---|---|---|

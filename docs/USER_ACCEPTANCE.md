@@ -4,7 +4,7 @@
 
 ## 原生 Metal · Pending
 
-将 arm64 包解到仓库外，在包根目录执行以下命令。请将本人的设备、系统、包内版本、操作与结果填写在八项 Metal 验收记录中。清单覆盖三种场景和估计器、相机与材质重置、曝光与暂停、尺寸与最小化、保存边界、关闭重启和 CPU 回归。各项初始状态为 Pending。[八项操作与预期](metal-acceptance.md) · [包与校验](metal-package.md)
+将 arm64 包解到仓库外，在包根目录执行以下命令。请将本人的设备、系统、包内版本、操作与结果填写在八项 Metal 验收记录中。清单覆盖三种场景和估计器、相机与材质重置、曝光与暂停、尺寸与最小化、保存边界、关闭重启和 CPU 回归。各项初始状态为 Pending。Metal 包内请打开 `docs/metal-acceptance.md` 填写结果，包的校验步骤见 `docs/metal-package.md`。
 
 ```sh
 python3 scripts/with_lab_lock.py gpu -- bin/pt_metal_viewer

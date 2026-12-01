@@ -22,7 +22,7 @@ if(MSVC)
     add_compile_options(/utf-8 /permissive-)
 endif()
 add_custom_target(pt_version ALL
-    COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/generated -P ${PROJECT_SOURCE_DIR}/cmake/Version.cmake
+    COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DPT_METAL_BUILD=${PT_METAL} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/generated -P ${PROJECT_SOURCE_DIR}/cmake/Version.cmake
     BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/generated/pt_version.hpp VERBATIM)
 find_package(Threads REQUIRED)
 add_library(pt_core src/render.cpp src/film.cpp src/geometry.cpp src/bvh.cpp src/scenes.cpp src/bsdf.cpp src/transport.cpp)

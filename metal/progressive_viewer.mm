@@ -271,7 +271,7 @@ void verify_final(Viewer &v, MTKView *view, Work &work) {
     const double presented=work.presented->time.load();
     const BOOL capture_window = [NSProcessInfo.processInfo.environment[@"PT_CAPTURE_OWN_WINDOW"] isEqualToString:@"1"];
     NSDictionary *composited = presented>0 && !capture_window ? @{} :
-        verify_composited_window(view,v.evidence,work.pixels,work.stride,w,h);
+        verify_composited_window(view,v.evidence,work.pixels,work.stride,w,h,presented>0);
     NSDictionary *report=@{@"source_sha":@PT_SHA,@"configuration":@PT_CONFIG,@"backend":@"metal",
         @"device":v.context.device.name,@"scene":@"cornell",@"integrator":@"bsdf",@"seed":@(v.settings.seed),
         @"max_depth":@(v.settings.maxDepth),@"drawable_pixels":@[@(w),@(h)],@"generation":@(work.generation),
@@ -489,6 +489,7 @@ void service_export(Viewer &v,bool drain=false) {
 @end
 @implementation PTFilmView
 - (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)keyDown:(NSEvent *)event {
     NSString *key=event.charactersIgnoringModifiers.lowercaseString;
     if (event.isARepeat) return;
@@ -601,6 +602,7 @@ int run_progressive_viewer(const std::string& shader,const std::filesystem::path
     NSMenuItem *quit=[appItem.submenu addItemWithTitle:@"Quit PathTraceLab" action:@selector(performClose:) keyEquivalent:@"q"];
     quit.target=window;
     NSApp.mainMenu=menu;
+    if (v->evidence) window.level=CGWindowLevelForKey(kCGDockWindowLevelKey)+1; // Bounded calibration surface, below the main menu.
     [window center];
     if (!v->evidence) v->controls=pt::metal::make_controls(window,v->settings,v->exposure,make_actions(v));
     dispatch_async(dispatch_get_main_queue(), ^{

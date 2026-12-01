@@ -7,7 +7,7 @@
 | C++20 CPU | `pt_cli`，double 路径积分和累积，macOS、Windows、Linux | `pt_viewer`，OpenGL 4.1 桌面包，macOS、Windows |
 | 原生 Metal | `pt_metal_cli`，float32 软件 BVH 和路径采样，Apple Silicon Mac | `pt_metal_viewer`，AppKit 与 MTKView 直接显示 GPU Film |
 
-**Apple Silicon Mac** 使用 macOS 15 或更高版本。解压 Metal 包，在包根目录执行以下命令。拖动环绕，滚轮缩放，空格暂停或恢复，S 保存。Render Controls 面板可以切换场景、估计器、铜球粗糙度与曝光。[运行包](docs/metal-package.md) · [窗口操作](docs/metal-viewer.md)
+**Apple Silicon Mac** 使用 macOS 15 或更高版本。解压 Metal 包，在包根目录执行以下命令。拖动环绕，滚轮缩放，空格暂停或恢复，S 保存。Render Controls 面板可以切换场景、估计器、铜球粗糙度与曝光。Metal 包内的 `docs/metal-package.md` 和 `docs/metal-viewer.md` 分别附有校验步骤和窗口操作说明。
 
 ```sh
 python3 scripts/with_lab_lock.py gpu -- bin/pt_metal_viewer

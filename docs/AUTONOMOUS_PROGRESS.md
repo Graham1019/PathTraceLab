@@ -85,3 +85,9 @@ MT0 探针使用 67 条有效记录及 29 条尾部哨兵。原生 MTKView 以 d
 ## MT6 · 构建、制品及最终回归入口
 
 本节源码提交冻结打包规则和构建入口。macOS 专用 Debug 和 Release 预设都构建真实 MSL 和原生程序。Release 生成 `metal-build.json` 并把相同提交的 CPU CLI、Metal CLI/viewer、离线 metallib、锁工具和许可说明打入 arm64 ZIP。CPU 桌面原有 ZIP 独立构建，Windows x64 和 macOS arm64 的包分别在各自 runner 做仓库外 CLI 回归。三平台 core 在各自 runner 同时运行 Debug 和 Release CTest。[运行包规范](metal-package.md) · [人工验收](metal-acceptance.md)。最终冻结证据按实际构建提交补记，人工验收 Pending。
+
+### MT6 · 仓库外实测与校准修正
+
+`d67391c42bf73bfe110217a28d7ea3cbbc63a954` 的正式包在独立中文路径通过 CPU、GPU 数值、三场景 PNG/PFM/JSON、144 次多 seed 渲染和无参数普通窗口。三个主程序自报相同 Release SHA。[Native Metal CI](https://github.com/Graham1019/PathTraceLab/actions/runs/46706194229) 完成真实 offline MSL 编译、安装和可移动 ZIP 往返，[CPU CI](https://github.com/Graham1019/PathTraceLab/actions/runs/46706194073) 完成 macOS、Windows、Linux 的 Debug/Release 以及两份原桌面包。普通窗口在 1240×760 像素达到 99 spp，设备 Apple M5 Pro，错误计数 0，退出码 0。
+
+首版冻结包的后台 checker 因键盘焦点不在窗口而提前失败，生命周期驱动中系统也吞掉了合成拖动。按窗口归属、可见性、原生事件命中修正这两项测试，并保留零时间戳回退的独立可见像素要求。对有正呈现时间戳的独立截图验证，另报未遮挡数和窗口表面对照结果。Metal 预设在每次构建时检查 host、shader 和构建输入的脏状态，纯 CPU 预设沿用既有版本机制。正式候选按本节提交重新构建。

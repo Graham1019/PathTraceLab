@@ -72,3 +72,5 @@ python3 scripts/benchmark.py --cli build/release/pt_cli \
 **设计取舍。** 捕获中 Gallery 的 429 个图元、305 个 SAH 节点只需一次 megakernel dispatch 即可访问。大图的受控 GPU 时间主要在 trace，离屏显示只占很小一部分。当前证据支持保留可与 CPU 对照的单队列软件 BVH；若更复杂场景显示遍历或材质分歧成为瓶颈，可再做等工作量的硬件遍历或分队列 wavefront 实验。本轮没有测量这两种替代架构。
 
 [完整轮次与首轮结果](evidence/metal/mt5/report.md) · [分项统计](evidence/metal/mt5/summary.json) · [测量方法](metal-benchmark-method.md) · [捕获与计时](metal-profiling.md) · [真实捕获文件检查截图](evidence/metal/mt5/capture-inspection.png)
+
+全部 68 行原始测量保留各次 CLI 参数、退出码、分项时间、输出大小及 SHA-256。原始图像和逐程序输出位于实验机的 `artifacts/mt5-af3b194/mt5-2se709u_/`；压缩记录可直接运行 `gzip -dc` 阅读。[原始实验行](evidence/metal/mt5/rows.jsonl.gz) · [热状态](evidence/metal/mt5/device-history.json.gz) · [外部进程采样](evidence/metal/mt5/process-samples.jsonl.gz)

@@ -53,3 +53,5 @@ python3 scripts/metal_package.py verify "PathTraceLab-Metal-arm64-$SOURCE_SHA.zi
 ```
 
 verify 按固定成员清单检查文件类型、权限、大小、CRC、SHA-256 以及清单与实际 Mach-O、metallib 的一致性。Mac arm64 会再次执行三份程序的版本检查；其他主机的报告注明 `not_run_foreign_host`。真实 GPU、可见窗口、相机交互和最终导出的检查要在有设备与桌面的 Mac 单独执行。包内 `manifest.json` 可追溯构建输入，外部发布的 ZIP 摘要用于核对所收到的归档字节。
+
+普通启动的真实窗口证据可由源码树中的 `tests/metal_ordinary_window.swift` 重现，命令见 [Metal 窗口与交互](metal-viewer.md)。它仅操作本次启动的 viewer；包内不需要开发工具来运行普通窗口或渲染 CLI。

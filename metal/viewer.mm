@@ -328,6 +328,7 @@ int runWindow(const std::string &shader, const std::filesystem::path &output,
                                          keyEquivalent:@"q"];
     quit.target = window;
     NSApp.mainMenu = menu;
+    if (state->evidence) window.level=CGWindowLevelForKey(kCGDockWindowLevelKey)+1; // Bounded calibration surface, below the main menu.
     [window center];
     // AppKit commits its layer tree and updates window visibility on its main event loop.
     // Ordering after the loop starts also works when launching a bare executable from a shell.

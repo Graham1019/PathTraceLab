@@ -59,20 +59,33 @@ void click(NSPanel* panel, NSString* id) {
 }
 
 // Send input only to this window. No global event tap, cursor warp, or AX permission.
-NSDictionary* orbit_and_zoom(NSWindow* window, MTKView* view) {
+NSDictionary* orbit_and_zoom(NSWindow* window, MTKView* view, NSMutableArray* mouse_events) {
     [window makeKeyAndOrderFront:nil];
     [window makeFirstResponder:view];
     const NSPoint start = [view convertPoint:NSMakePoint(NSMidX(view.bounds), NSMidY(view.bounds)) toView:nil];
+    // When another app is active, NSWindow may use a synthetic mouse-down for
+    // activation and swallow the drag sequence. Resolve AppKit's actual hit view
+    // and exercise its native responder methods with window-local NSEvents.
+    NSView* content = window.contentView;
     auto mouse = [&](NSEventType type, int step) {
         NSPoint p = NSMakePoint(start.x + 4 * step, start.y + 2 * step);
         NSEvent* e = [NSEvent mouseEventWithType:type location:p modifierFlags:0
                   timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
                   eventNumber:100 + step clickCount:1 pressure:0.7];
-        if (type == NSEventTypeLeftMouseDragged) {
-            CGEventSetIntegerValueField(e.CGEvent, kCGMouseEventDeltaX, 4);
-            CGEventSetIntegerValueField(e.CGEvent, kCGMouseEventDeltaY, -2);
-        }
-        [window sendEvent:e];
+        check(e && e.type == type && e.windowNumber == window.windowNumber, "native mouse event target");
+        const NSPoint local = [content convertPoint:e.locationInWindow fromView:nil];
+        // hitTest: takes a point in its receiver's superview coordinates.
+        const NSPoint hitPoint = content.superview ? [content convertPoint:local toView:content.superview] : local;
+        NSView* target = [content hitTest:hitPoint];
+        [mouse_events addObject:@{@"delivery":@"hit-tested native mouse responder", @"type":@(e.type),
+            @"window":@(e.windowNumber), @"window_is_key":@(window.isKeyWindow), @"app_is_active":@(NSApp.active),
+            @"window_xy":@[@(e.locationInWindow.x),@(e.locationInWindow.y)], @"content_xy":@[@(local.x),@(local.y)],
+            @"hit_class":target ? NSStringFromClass(target.class) : @"none", @"matches_film_view":@(target == view)}];
+        check(target == view && [target isKindOfClass:NSClassFromString(@"PTFilmView")],
+              "native mouse event did not hit the active PTFilmView");
+        if (type == NSEventTypeLeftMouseDown) [target mouseDown:e];
+        else if (type == NSEventTypeLeftMouseDragged) [target mouseDragged:e];
+        else [target mouseUp:e];
     };
     mouse(NSEventTypeLeftMouseDown, 0);
     for (int i = 1; i <= 7; ++i) mouse(NSEventTypeLeftMouseDragged, i);
@@ -199,6 +212,7 @@ struct LifecycleChecks::Impl {
     NSMutableArray* events = [NSMutableArray new];
     NSDictionary* saved = nil;
     NSDictionary* wheel_event = nil;
+    NSMutableArray* mouse_events = [NSMutableArray new];
     std::string failure;
     explicit Impl(fs::path d) : dir(std::move(d)) { fs::create_directories(dir); }
 
@@ -217,7 +231,7 @@ struct LifecycleChecks::Impl {
     void report(const State& s, bool passed) {
         json_file(dir / "mt4-lifecycle.json", @{@"source_sha":@PT_SHA, @"configuration":@PT_CONFIG, @"backend":@"metal",
             @"passed":@(passed), @"error":ns(failure), @"events":events, @"saved":saved ?: @{},
-            @"wheel_event":wheel_event ?: @{},
+            @"wheel_event":wheel_event ?: @{}, @"mouse_events":mouse_events,
             @"max_inflight":@(s.max_inflight), @"max_live_films":@(s.max_live_films),
             @"max_film_bytes":@(s.max_film_bytes), @"max_observed_pixels":@(max_pixels),
             @"final_live_films":@(s.live_films), @"final_inflight":@(s.inflight),
@@ -245,7 +259,7 @@ struct LifecycleChecks::Impl {
             choose(panel,@"pt.scene",@"Lab");
             choose(panel,@"pt.scene",@"Gallery");
             choose(panel,@"pt.estimator",@"MIS");
-            wheel_event = orbit_and_zoom(window,view);
+            wheel_event = orbit_and_zoom(window,view,mouse_events);
             check([wheel_event[@"scrolling_delta_y"] doubleValue] != 0, "synthesized NSEvent reports zero scrollingDeltaY");
             step = Step::Holding;
             return;
