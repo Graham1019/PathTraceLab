@@ -1,4 +1,5 @@
 #include "probe.hpp"
+#include "geometry_checks.hpp"
 #include "pt_version.hpp"
 
 #import <Foundation/Foundation.h>
@@ -54,21 +55,22 @@ int cli(int argc, char** argv) {
         print_json(fields);
         return device ? 0 : 77;
     }
-    bool probe = false;
+    std::string operation;
     std::string development_shader;
     for (int index = 1; index < argc; ++index) {
         const std::string_view arg = argv[index];
-        if (arg == "--probe" && !probe) {
-            probe = true;
+        if ((arg == "--probe" || arg == "--geometry-check") && operation.empty()) {
+            operation = arg;
         } else if (arg == "--development-shader" && development_shader.empty() && index + 1 < argc) {
             development_shader = argv[++index];
             if (development_shader.empty()) throw std::runtime_error("empty development shader path");
         } else {
-            throw std::runtime_error("usage: pt_metal_cli --device | --version | --probe [--development-shader PATH]");
+            throw std::runtime_error("usage: pt_metal_cli --device | --version | (--probe | --geometry-check) [--development-shader PATH]");
         }
     }
-    if (!probe) throw std::runtime_error("select --version, --device or --probe");
+    if (operation.empty()) throw std::runtime_error("select --version, --device, --geometry-check or --probe");
     auto context = pt::metal::open_context(development_shader);
+    if (operation == "--geometry-check") return geometry_checks(context);
     const auto result = pt::metal::run_probe(context);
     auto fields = identity();
     device_info(fields, context.device);

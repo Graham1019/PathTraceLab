@@ -3,6 +3,8 @@
 #import <QuartzCore/CAMetalLayer.h>
 
 #include "probe.hpp"
+#include "first_hit.hpp"
+#include "window_receipt.hpp"
 #include "pt_version.hpp"
 
 #include <algorithm>
@@ -41,6 +43,7 @@ struct Frame {
 
 struct State {
     pt::metal::Context context;
+    std::unique_ptr<pt::metal::FirstHitView> first_hit;
     id<MTLRenderPipelineState> display = nil;
     id<MTLBuffer> film = nil;
     NSURL *evidence = nil;
@@ -48,6 +51,7 @@ struct State {
     bool closing = false;
     bool redraw = true;
     bool passed = false;
+    NSDictionary *composited_receipt = nil;
     unsigned submissions = 0, drawAttempts = 0, drawCallbacks = 0, missingDrawables = 0;
     unsigned retries = 0, zeroTimeCallbacks = 0;
     NSInteger lastCommandStatus = -1;
@@ -102,7 +106,10 @@ void submit(State &state, MTKView *view) {
     if (!commands) throw std::runtime_error("allocate viewer command buffer");
     commands.label = @"MT0 compute, display and optional evidence copy";
 
-    pt::metal::encode_pattern(state.context, commands, state.film, frame->width, frame->height);
+    if (state.first_hit)
+        state.first_hit->encode(commands, state.film, frame->width, frame->height);
+    else
+        pt::metal::encode_pattern(state.context, commands, state.film, frame->width, frame->height);
     id<MTLRenderCommandEncoder> render = [commands renderCommandEncoderWithDescriptor:pass];
     if (!render) throw std::runtime_error("allocate drawable render encoder");
     const uint32_t dimensions[] = {frame->width, frame->height};
@@ -160,33 +167,38 @@ void recordFrame(const State &state, MTKView *view) {
     auto *bytes = static_cast<const uint8_t *>(frame.readback.contents);
     auto *rgba = image.bitmapData;
     unsigned maximumError = 0;
-    uint64_t mismatches = 0;
+    uint64_t mismatches = 0, checked = 0;
     NSMutableArray *samples = [NSMutableArray array];
     for (uint32_t y = 0; y < height; ++y) {
         for (uint32_t x = 0; x < width; ++x) {
             const uint8_t *bgra = bytes + y * frame.stride + x * 4;
             const int actual[] = {bgra[2], bgra[1], bgra[0], bgra[3]};
-            const int expected[] = {
+            const bool anchor = (x == 0 && y == 0) || (x == width/2 && y == height/2) ||
+                                (x + 1 == width && y + 1 == height);
+            const bool test = !state.first_hit || anchor || (x % 37 == 12 && y % 31 == 8);
+            const std::array<int,4> expected = state.first_hit && test
+                ? state.first_hit->reference(x, y, width, height) : std::array<int,4>{
                 static_cast<int>(std::lround(255.0 * x / std::max(1u, width - 1))),
                 static_cast<int>(std::lround(255.0 * y / std::max(1u, height - 1))),
                 ((x / 32 + y / 32) % 2) ? 191 : 64, 255};
             unsigned pixelError = 0;
             for (unsigned channel = 0; channel < 4; ++channel) {
                 rgba[(size_t(y) * width + x) * 4 + channel] = static_cast<uint8_t>(actual[channel]);
-                pixelError = std::max(pixelError, static_cast<unsigned>(std::abs(actual[channel] - expected[channel])));
+                if (test) pixelError = std::max(pixelError, static_cast<unsigned>(std::abs(actual[channel] - expected[channel])));
             }
+            checked += test;
             maximumError = std::max(maximumError, pixelError);
             mismatches += pixelError > 1;
-            if ((x == 0 && y == 0) || (x == width / 2 && y == height / 2) ||
-                (x + 1 == width && y + 1 == height)) {
+            if (anchor) {
                 [samples addObject:@{@"xy": @[@(x), @(y)],
                                      @"expected_rgba8": @[@(expected[0]), @(expected[1]), @(expected[2]), @(expected[3])],
                                      @"actual_rgba8": @[@(actual[0]), @(actual[1]), @(actual[2]), @(actual[3])]}];
             }
         }
     }
+    NSString *stem = state.first_hit ? @"mt1-first-hit" : @"mt0-metal-window";
     writeData([image representationUsingType:NSBitmapImageFileTypePNG properties:@{}], state.evidence,
-              @"mt0-metal-window.png");
+              [stem stringByAppendingPathExtension:@"png"]);
     NSDictionary *report = @{
         @"source_sha": @PT_SHA, @"configuration": @PT_CONFIG, @"backend": @"metal",
         @"device": state.context.device.name, @"registry_id": @(state.context.device.registryID),
@@ -196,17 +208,20 @@ void recordFrame(const State &state, MTKView *view) {
         @"window_points": @[@(view.bounds.size.width), @(view.bounds.size.height)],
         @"drawable_pixels": @[@(width), @(height)], @"presented_time_s": @(frame.presentation->time.load()),
         @"presents_with_transaction": @(view.presentsWithTransaction),
+        @"composited_window": state.composited_receipt ?: @{},
         @"capture": @"rendered drawable BGRA8Unorm, blit before present; content only",
-        @"png": @"mt0-metal-window.png", @"submissions": @(state.submissions),
-        @"pixels_checked": @(uint64_t(width) * height), @"tolerance_unorm_codes": @1,
+        @"view": state.first_hit ? @(state.first_hit->mode_name.c_str()) : @"pattern",
+        @"scene": state.first_hit ? @(state.first_hit->scene_name.c_str()) : @"pattern",
+        @"png": [stem stringByAppendingPathExtension:@"png"], @"submissions": @(state.submissions),
+        @"pixels_checked": @(checked), @"tolerance_unorm_codes": @1,
         @"max_channel_error": @(maximumError), @"mismatched_pixels": @(mismatches),
         @"samples": samples, @"passed": @(mismatches == 0)};
     NSError *error = nil;
     NSData *json = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:&error];
     if (!json) throw errorFrom(@"encode JSON", error);
-    writeData(json, state.evidence, @"mt0-metal-window.json");
+    writeData(json, state.evidence, [stem stringByAppendingPathExtension:@"json"]);
     if (mismatches)
-        throw std::runtime_error("presented drawable differs from CPU checkerboard; see mt0-metal-window.json");
+        throw std::runtime_error("presented drawable differs from CPU reference; see window evidence");
 }
 
 void poll(State &state, MTKView *view) {
@@ -216,8 +231,14 @@ void poll(State &state, MTKView *view) {
     state.lastCommandStatus = status;
     if (status == MTLCommandBufferStatusError) throw errorFrom(@"Metal display command", frame.commands.error);
     if (status != MTLCommandBufferStatusCompleted) return;
+    if (state.first_hit) state.first_hit->check_status();
     if (state.evidence) {
-        if (frame.presentation->time.load() > 0) {
+        if (frame.presentation->called.load() && frame.presentation->time.load() == 0 &&
+            state.zeroTimeCallbacks >= 1 && !state.composited_receipt) {
+            state.composited_receipt = verify_composited_window(view, state.evidence, frame.readback,
+                                                               frame.stride, frame.width, frame.height);
+        }
+        if (frame.presentation->time.load() > 0 || state.composited_receipt) {
             recordFrame(state, view);
             state.passed = true;
         } else if (Clock::now() - frame.submitted < std::chrono::seconds(2)) {
@@ -260,10 +281,12 @@ void poll(State &state, MTKView *view) {
 @end
 
 namespace {
-int runWindow(const std::string &shader, const std::filesystem::path &output) {
+int runWindow(const std::string &shader, const std::filesystem::path &output,
+              const std::string &scene, const std::string &mode) {
     auto state = std::make_shared<State>();
     state->context = pt::metal::open_context(shader);
     state->display = makeDisplayPipeline(state->context);
+    if (!mode.empty()) state->first_hit = std::make_unique<pt::metal::FirstHitView>(state->context, scene, mode);
     state->development = !shader.empty();
     if (!output.empty()) {
         std::filesystem::create_directories(output);
@@ -283,7 +306,8 @@ int runWindow(const std::string &shader, const std::filesystem::path &output) {
                                                            NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable
                                                    backing:NSBackingStoreBuffered defer:NO];
     window.releasedWhenClosed = NO;
-    window.title = [NSString stringWithFormat:@"PathTraceLab · Metal MT0 · %@", state->context.device.name];
+    window.title = [NSString stringWithFormat:@"PathTraceLab · Metal · %@ · %@",
+                    state->first_hit ? @(mode.c_str()) : @"MT0", state->context.device.name];
     window.delegate = delegate;
     MTKView *view = [[MTKView alloc] initWithFrame:bounds device:state->context.device];
     view.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -376,7 +400,7 @@ int runWindow(const std::string &shader, const std::filesystem::path &output) {
     [window close];
     if (!state->error.empty()) throw std::runtime_error(state->error);
     if (state->evidence && !state->passed) throw std::runtime_error("probe window closed before presentation");
-    if (state->passed) std::cout << "Metal drawable verified: " << (output / "mt0-metal-window.json") << '\n';
+    if (state->passed) std::cout << "Metal drawable verified in " << output << '\n';
     return 0;
 }
 } // namespace
@@ -384,7 +408,7 @@ int runWindow(const std::string &shader, const std::filesystem::path &output) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         try {
-            std::string shader;
+            std::string shader, scene = "cornell", mode;
             std::filesystem::path output;
             for (int i = 1; i < argc; ++i) {
                 const std::string arg = argv[i];
@@ -397,10 +421,12 @@ int main(int argc, char **argv) {
                     return 0;
                 }
                 if (arg == "--self-test" && i + 1 < argc) output = argv[++i];
+                else if (arg == "--first-hit" && i + 1 < argc) mode = argv[++i];
+                else if (arg == "--scene" && i + 1 < argc) scene = argv[++i];
                 else if (arg == "--development-shader" && i + 1 < argc) shader = argv[++i];
                 else throw std::runtime_error("unknown or incomplete argument: " + arg);
             }
-            return runWindow(shader, output);
+            return runWindow(shader, output, scene, mode);
         } catch (const std::exception &error) {
             std::cerr << "pt_metal_viewer: " << error.what() << '\n';
             return 1;

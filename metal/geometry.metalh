@@ -1,0 +1,335 @@
+// MT1 geometry. scene_types.h supplies the fixed-width upload protocol.
+// A unit camera direction gives distance t. Shadow segments instead end at t=1.
+constant uint pt_no_id = 0xffffffffu;
+constant uint pt_stack_capacity = 61u; // host limits root-to-leaf depth to 60
+constant float pt_float_allowance = 12.0f * 0x1.0p-23f;
+
+// Adjacent IEEE-754 binary32 in the direction of 'toward'. MSL 2.4 does not
+// expose C's nextafter. Compare integer order keys so even subnormals and
+// signed zeros are handled without floating-point comparisons or arithmetic.
+inline float pt_next_float(float value, float toward) {
+    const uint sign = 0x80000000u, infinity = 0x7f800000u, quiet = 0x00400000u;
+    uint x = as_type<uint>(value), y = as_type<uint>(toward);
+    uint ax = x & ~sign, ay = y & ~sign;
+    if (ax > infinity) return as_type<float>(x | quiet);
+    if (ay > infinity) return as_type<float>(y | quiet);
+    if (x == y || (ax == 0u && ay == 0u)) return toward;
+    if (ax == 0u) return as_type<float>((y & sign) | 1u);
+    uint orderedX = (x & sign) ? ~x : (x ^ sign);
+    uint orderedY = (y & sign) ? ~y : (y ^ sign);
+    uint next = orderedX < orderedY ? orderedX + 1u : orderedX - 1u;
+    return as_type<float>((next & sign) ? (next ^ sign) : ~next);
+}
+
+inline void pt_geometry_error(device atomic_uint *errors, uint category) {
+    atomic_fetch_add_explicit(errors + category, 1u, memory_order_relaxed);
+}
+
+inline PtHit pt_miss() {
+    PtHit h = {};
+    h.meta = uint4(pt_no_id, pt_no_id, 0u, 0u);
+    return h;
+}
+
+inline PtRay pt_camera_ray(constant PtSceneInfo &info, float2 uv, float aspect) {
+    PtRay ray;
+    float halfHeight = info.forward.w;
+    float3 direction = info.forward.xyz + info.right.xyz * ((2.0f*uv.x-1.0f)*halfHeight*aspect)
+                                       + info.up.xyz * ((1.0f-2.0f*uv.y)*halfHeight);
+    ray.origin = float4(info.eye.xyz, 0.0f);
+    ray.direction = float4(normalize(direction), INFINITY);
+    return ray;
+}
+
+inline float3 pt_offset_point(float3 p, float3 error, float3 n, float3 outgoing) {
+    float3 side = dot(outgoing, n) < 0.0f ? -n : n;
+    float3 shifted = p + side * dot(abs(n), error);
+    for (uint k=0; k<3; ++k) {
+        if (side[k] != 0.0f)
+            shifted[k] = pt_next_float(shifted[k], copysign(float(INFINITY), side[k]));
+    }
+    return shifted;
+}
+
+inline PtRay pt_spawn_ray(thread const PtHit &hit, float3 outgoing) {
+    PtRay ray;
+    ray.origin = float4(pt_offset_point(hit.position.xyz, hit.error.xyz, hit.normalT.xyz, outgoing), 0.0f);
+    ray.direction = float4(outgoing, INFINITY);
+    return ray;
+}
+
+inline bool pt_shadow_ray(thread const PtHit &hit, float3 target, float3 normal, thread PtRay &ray) {
+    float3 to = target - hit.position.xyz;
+    float3 start = pt_offset_point(hit.position.xyz, hit.error.xyz, hit.normalT.xyz, to);
+    float3 end = pt_offset_point(target, abs(target) * pt_float_allowance, normal, -to);
+    float3 segment = end - start;
+    if (!all(isfinite(segment)) || !(dot(segment,to) > 0.0f)) return false;
+    ray.origin = float4(start, 0.0f);
+    ray.direction = float4(segment, pt_next_float(1.0f, 0.0f));
+    return true;
+}
+
+inline bool pt_slab(device const PtNode &node, thread const PtRay &ray, float limit, thread float &entry) {
+    float nearT = ray.origin.w, farT = limit;
+    if (!(nearT < farT)) return false;
+    for (uint k=0; k<3; ++k) {
+        float lo = node.low[k], hi = node.high[k], d = ray.direction[k], o = ray.origin[k];
+        if (lo > hi) return false;
+        if (d == 0.0f) {
+            if (o < lo || o > hi) return false;
+            continue;
+        }
+        float a = (lo - o)/d, b = (hi - o)/d;
+        nearT = max(nearT, pt_next_float(min(a,b), -float(INFINITY)));
+        farT = min(farT, pt_next_float(max(a,b), float(INFINITY)));
+        if (nearT > farT) return false;
+    }
+    entry = nearT;
+    return true;
+}
+
+inline bool pt_sphere_hit(device const PtPrimitive &primitive, thread const PtRay &ray, float limit,
+                          thread PtHit &hit) {
+    float3 oc = ray.origin.xyz - primitive.a.xyz, d = ray.direction.xyz;
+    float a = dot(d,d), radius = primitive.a.w;
+    if (!(a > 0.0f)) return false;
+    float3 perp = cross(oc,d);
+    float height2 = radius*radius - dot(perp,perp)/a;
+    if (height2 < 0.0f) return false;
+    float b = dot(oc,d);
+    float q = -b - copysign(sqrt(a*height2), b);
+    float first = -b/a, second = first;
+    if (q != 0.0f && height2 != 0.0f) {
+        float dist = length(oc);
+        float other = ((dist - radius)*(dist + radius))/q;
+        first = min(q/a, other);
+        second = max(q/a, other);
+    }
+    float t = first;
+    if (!(t > ray.origin.w && t < limit)) t = second;
+    if (!(t > ray.origin.w && t < limit)) return false;
+    float3 normal = normalize(fma(float3(t),d,oc));
+    float3 radial = normal*radius;
+    hit.normalT = float4(normal,t);
+    hit.position = float4(primitive.a.xyz + radial,0.0f);
+    hit.error = float4((abs(primitive.a.xyz) + abs(radial))*pt_float_allowance,0.0f);
+    return true;
+}
+
+inline float2 pt_project(float3 p, uint x, uint y, uint z, float2 shear) {
+    return float2(p[x],p[y]) - shear*p[z];
+}
+
+inline float pt_edge(float2 p, float2 q) {
+    // Canonical endpoint ordering gives a shared edge the same operations in both triangles,
+    // including on hardware that contracts its multiply-subtract. Reverse the sign at the end.
+    if (all(p == q)) return 0.0f;
+    bool reverse = p.x > q.x || (p.x == q.x && p.y > q.y);
+    float2 a = reverse ? q : p, b = reverse ? p : q;
+    float value = a.x*b.y - a.y*b.x;
+    return reverse ? -value : value;
+}
+
+inline bool pt_triangle_hit(device const PtPrimitive &primitive, thread const PtRay &ray, float limit,
+                            thread PtHit &hit) {
+    float3 a = primitive.a.xyz, b = primitive.b.xyz, c = primitive.c.xyz;
+    float3 d = ray.direction.xyz, o = ray.origin.xyz, mag = abs(d);
+    uint z = mag.y > mag.x ? 1u : 0u;
+    if (mag.z > mag[z]) z = 2u;
+    if (d[z] == 0.0f) return false;
+    uint x = (z+1u)%3u, y = (z+2u)%3u;
+    if (d[z] < 0.0f) { uint exchanged = x; x=y; y=exchanged; }
+    float2 shear = float2(d[x],d[y])/d[z];
+    float2 pa = pt_project(a-o,x,y,z,shear), pb = pt_project(b-o,x,y,z,shear);
+    float2 pc = pt_project(c-o,x,y,z,shear);
+    float3 weights = float3(pt_edge(pb,pc), pt_edge(pc,pa), pt_edge(pa,pb));
+    if (any(weights < 0.0f) && any(weights > 0.0f)) return false;
+    float sum = (weights.x + weights.y) + weights.z;
+    if (sum == 0.0f) return false;
+    float3 geometric = cross(b-a,c-a);
+    float denominator = dot(geometric,d);
+    if (denominator == 0.0f) return false; // Includes zero-area geometry; no fixed grazing epsilon.
+    float t = dot(geometric,a-o)/denominator;
+    if (!(t > ray.origin.w && t < limit)) return false;
+    weights /= sum;
+    float3 wa = a*weights.x, wb = b*weights.y, wc = c*weights.z;
+    hit.normalT = float4(normalize(geometric),t);
+    hit.position = float4(wa+wb+wc, 0.0f);
+    hit.error = float4((abs(wa)+abs(wb)+abs(wc))*pt_float_allowance,0.0f);
+    return true;
+}
+
+inline bool pt_test_primitive(device const PtPrimitive &p, uint id, thread const PtRay &ray,
+                              bool diagnostics, thread float &limit, thread PtHit &best,
+                              device atomic_uint *errors) {
+    PtHit candidate = {};
+    bool found = p.meta.x == 0u ? pt_sphere_hit(p,ray,limit,candidate) : pt_triangle_hit(p,ray,limit,candidate);
+    if (!found) return false;
+    if (diagnostics && (!all(isfinite(candidate.normalT)) || !all(isfinite(candidate.position)) ||
+                        !all(isfinite(candidate.error)))) {
+        pt_geometry_error(errors,2);
+        return false;
+    }
+    if (best.meta.x == pt_no_id || candidate.normalT.w < best.normalT.w ||
+        (candidate.normalT.w == best.normalT.w && id < best.meta.x)) {
+        candidate.meta = uint4(id,p.meta.y,dot(ray.direction.xyz,candidate.normalT.xyz)<0.0f,1u);
+        best = candidate;
+        // Keep exactly this equal t admissible in another leaf under the open endpoint rule.
+        limit = min(ray.direction.w, pt_next_float(candidate.normalT.w,float(INFINITY)));
+    }
+    return true;
+}
+
+struct PtPendingNode {
+    uint index;
+    float entry;
+};
+
+inline bool pt_trace_geometry(constant PtSceneInfo &info, device const PtPrimitive *primitives,
+                              device const PtNode *nodes, device const uint *indices, thread const PtRay &ray,
+                              bool useBvh, bool anyOnly, bool diagnostics, thread PtHit &best,
+                              device atomic_uint *errors) {
+    best = pt_miss();
+    if (diagnostics && (!all(isfinite(ray.origin.xyz)) || !all(isfinite(ray.direction.xyz)) ||
+                        isnan(ray.origin.w) || isnan(ray.direction.w))) {
+        pt_geometry_error(errors,2);
+        return false;
+    }
+    float limit = ray.direction.w;
+    if (!(ray.origin.w < limit) || all(ray.direction.xyz == 0.0f) || info.counts.x == 0u) return false;
+    if (!useBvh) {
+        for (uint i=0; i<info.counts.x; ++i) {
+            if (primitives[i].meta.x > 1u || primitives[i].meta.y >= info.counts.w) {
+                pt_geometry_error(errors,0); best = pt_miss(); return false;
+            }
+            if (pt_test_primitive(primitives[i],i,ray,diagnostics,limit,best,errors) && anyOnly) return true;
+        }
+        return best.meta.x != pt_no_id;
+    }
+    if (!info.counts.y || info.extra.y >= pt_stack_capacity || info.extra.z != pt_stack_capacity) {
+        pt_geometry_error(errors, !info.counts.y ? 0u : 1u);
+        return false;
+    }
+    PtPendingNode pending[61];
+    float rootEntry;
+    if (!pt_slab(nodes[0],ray,limit,rootEntry)) return false;
+    pending[0] = {0u,rootEntry};
+    uint live = 1u, visits = 0u;
+    while (live) {
+        const PtPendingNode visit = pending[--live];
+        if (++visits > info.counts.y) {
+            pt_geometry_error(errors,0); best = pt_miss(); return false;
+        }
+        if (visit.entry > limit) continue;
+        uint4 link = nodes[visit.index].meta;
+        if (link.w != 0u) {
+            if (link.x != pt_no_id || link.y != pt_no_id || link.z > info.counts.z ||
+                link.w > info.counts.z-link.z) {
+                pt_geometry_error(errors,0); best = pt_miss(); return false;
+            }
+            for (uint j=0; j<link.w; ++j) {
+                uint id = indices[link.z+j];
+                if (id >= info.counts.x || primitives[id].meta.x > 1u || primitives[id].meta.y >= info.counts.w) {
+                    pt_geometry_error(errors,0); best = pt_miss(); return false;
+                }
+                if (pt_test_primitive(primitives[id],id,ray,diagnostics,limit,best,errors) && anyOnly) return true;
+            }
+        } else {
+            if (link.x >= info.counts.y || link.y >= info.counts.y || link.x == link.y) {
+                pt_geometry_error(errors,0); best = pt_miss(); return false;
+            }
+            PtPendingNode children[2];
+            uint count = 0u;
+            for (uint k=0; k<2; ++k) {
+                float entry;
+                if (pt_slab(nodes[link[k]],ray,limit,entry)) children[count++] = {link[k],entry};
+            }
+            if (count > pt_stack_capacity-live) {
+                pt_geometry_error(errors,1); best = pt_miss(); return false;
+            }
+            if (count == 2u && children[0].entry < children[1].entry) {
+                PtPendingNode swap = children[0]; children[0] = children[1]; children[1] = swap;
+            }
+            for (uint k=0; k<count; ++k) pending[live++] = children[k];
+        }
+    }
+    return best.meta.x != pt_no_id;
+}
+
+kernel void pt_geometry_query(constant PtSceneInfo &info [[buffer(0)]],
+                              device const PtPrimitive *primitives [[buffer(1)]],
+                              device const PtNode *nodes [[buffer(2)]], device const uint *indices [[buffer(3)]],
+                              device const PtRay *rays [[buffer(6)]], device PtHit *results [[buffer(7)]],
+                              constant uint4 &parameters [[buffer(8)]], device atomic_uint *errors [[buffer(9)]],
+                              uint i [[thread_position_in_grid]]) {
+    if (i >= parameters.x) return;
+    PtRay ray = rays[i];
+    PtHit closest, shadow;
+    pt_trace_geometry(info,primitives,nodes,indices,ray,parameters.y != 0u,false,true,closest,errors);
+    closest.meta.w = pt_trace_geometry(info,primitives,nodes,indices,ray,parameters.y != 0u,true,true,shadow,errors);
+    results[i] = closest;
+}
+
+inline float3 pt_id_color(uint id) {
+    return float3(((id+1u) * uint3(97,57,23)) & uint3(255))/255.0f;
+}
+
+kernel void pt_first_hit(constant PtSceneInfo &info [[buffer(0)]],
+                         device const PtPrimitive *primitives [[buffer(1)]],
+                         device const PtNode *nodes [[buffer(2)]], device const uint *indices [[buffer(3)]],
+                         device float4 *film [[buffer(6)]], constant uint4 &parameters [[buffer(7)]],
+                         device atomic_uint *errors [[buffer(8)]], uint2 pixel [[thread_position_in_grid]]) {
+    if (any(pixel >= parameters.xy)) return;
+    const float2 uv = (float2(pixel)+0.5f)/float2(parameters.xy);
+    PtRay ray = pt_camera_ray(info,uv,float(parameters.x)/float(parameters.y));
+    PtHit hit;
+    float3 color = float3(0.0f);
+    if (pt_trace_geometry(info,primitives,nodes,indices,ray,parameters.z!=0u,false,true,hit,errors)) {
+        switch (parameters.w) {
+            case 0: color = 0.5f*(hit.normalT.xyz + 1.0f); break;
+            case 1: color = pt_id_color(hit.meta.x); break;
+            case 2: color = float3(hit.normalT.w/(1.0f+hit.normalT.w)); break;
+            case 3: color = float3(float(hit.meta.z)); break;
+            case 4: color = pt_id_color(hit.meta.y); break;
+        }
+    }
+    film[pixel.y*parameters.x + pixel.x] = float4(color,1.0f);
+}
+
+inline uint pt_echo_index(uint count, uint lane) {
+    return lane == 0u ? 0u : (lane == 1u ? count/2u : count-1u);
+}
+
+// Use typed field accesses in MSL. A raw byte copy would not test the device's struct layout.
+kernel void pt_scene_echo(constant PtSceneInfo &info [[buffer(0)]],
+                          device const PtPrimitive *primitives [[buffer(1)]],
+                          device const PtNode *nodes [[buffer(2)]], device const uint *indices [[buffer(3)]],
+                          device const PtMaterial *materials [[buffer(4)]], device const PtLight *lights [[buffer(5)]],
+                          device uint4 *words [[buffer(6)]], uint lane [[thread_position_in_grid]]) {
+    if (lane >= 3u) return;
+    if (lane == 0u) {
+        words[0] = info.counts; words[1] = info.extra; words[2] = as_type<uint4>(info.environment);
+        words[3] = as_type<uint4>(info.eye); words[4] = as_type<uint4>(info.forward);
+        words[5] = as_type<uint4>(info.right); words[6] = as_type<uint4>(info.up);
+    }
+    device uint4 *dst = words + 7u + lane*16u;
+    for (uint k=0; k<16u; ++k) dst[k] = uint4(0);
+    if (info.counts.x) {
+        PtPrimitive p = primitives[pt_echo_index(info.counts.x,lane)];
+        dst[0] = as_type<uint4>(p.a); dst[1] = as_type<uint4>(p.b); dst[2] = as_type<uint4>(p.c); dst[3] = p.meta;
+    }
+    if (info.counts.y) {
+        PtNode n = nodes[pt_echo_index(info.counts.y,lane)];
+        dst[4] = as_type<uint4>(n.low); dst[5] = as_type<uint4>(n.high); dst[6] = n.meta;
+    }
+    if (info.counts.z) dst[7] = uint4(indices[pt_echo_index(info.counts.z,lane)],0u,0u,0u);
+    if (info.counts.w) {
+        PtMaterial m = materials[pt_echo_index(info.counts.w,lane)];
+        dst[8] = as_type<uint4>(m.color); dst[9] = as_type<uint4>(m.emission); dst[10] = m.meta;
+    }
+    if (info.extra.x) {
+        PtLight l = lights[pt_echo_index(info.extra.x,lane)];
+        dst[11] = as_type<uint4>(l.origin); dst[12] = as_type<uint4>(l.u); dst[13] = as_type<uint4>(l.v);
+        dst[14] = as_type<uint4>(l.normal); dst[15] = l.meta;
+    }
+}

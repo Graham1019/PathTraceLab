@@ -38,6 +38,8 @@ fs::path packaged_library() {
     throw std::runtime_error("pt.metallib missing beside executable or in ../share/pathtracelab");
 }
 
+} // namespace
+
 id<MTLComputePipelineState> compute_pipeline(const Context& context, NSString* name) {
     id<MTLFunction> function = [context.library newFunctionWithName:name];
     if (!function) throw std::runtime_error(std::string("missing Metal entry point: ") + name.UTF8String);
@@ -48,6 +50,7 @@ id<MTLComputePipelineState> compute_pipeline(const Context& context, NSString* n
     return pipeline;
 }
 
+namespace {
 constexpr std::uint32_t probe_active = 67;
 constexpr std::uint32_t probe_group = 32;
 constexpr std::uint32_t probe_dispatched = ((probe_active + probe_group - 1) / probe_group) * probe_group;

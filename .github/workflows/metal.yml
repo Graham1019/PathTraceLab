@@ -48,6 +48,7 @@ jobs:
           else
             test "$status" == 0
             stage/bin/pt_metal_cli --probe
-            echo "Metal compute probe passed" >> "$GITHUB_STEP_SUMMARY"
+            stage/bin/pt_metal_cli --geometry-check
+            echo "Metal compute and geometry probes passed" >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "MTKView ordinary window Not run on hosted CI" >> "$GITHUB_STEP_SUMMARY"

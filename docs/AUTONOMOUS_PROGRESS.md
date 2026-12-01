@@ -59,3 +59,7 @@ MT0 探针使用 67 条有效记录及 29 条尾部哨兵。原生 MTKView 以 d
 ### MT0 验证通过
 
 源码 `9f6dcc2e5d9d2a51fd22ddbb1634a97eeb7dff65`。本机 Debug 两次独立启动及仓库外 CI Release 的真实窗口均收到正呈现时间，962×642 的 617604 个 drawable 像素全部匹配期望，最大通道差为 0。ABI 检查逐字核对 67 条结构及 29 条尾部保护记录。此前在命令已完成但呈现回调时间为 0 时，通过操作系统仅截取本进程窗口确认了棋盘，随后显式配置 MTKView 由 command buffer 调度呈现并核验回调。首轮诊断、编译器与实验细节见 [MT0](metal-mt0.md)，复测入口见 [阶段证据](evidence/metal/mt0)。用户验收 Pending，继续 MT1。
+
+## MT1 · 场景上传、GPU 求交与首命中
+
+完整实现位于本节提交。沿用原始 SAH 拓扑，为 float 几何重新保守拟合叶节点；在 host 和设备端分别控制索引与遍历栈边界。开发集成在 M5 Pro 通过 414 条固定射线的 CPU double、量化几何及 GPU brute/SAH 对照。开放端点量化夹具出现预期的唯一分类差异，3 项损坏输入在指定断言处被拒绝。五个真实 Cornell 首命中窗口均通过像素对照。遇到呈现回调时间为零时，自检可用已经获准的仅本窗口截图与同帧 drawable 比较，保留原始时间和合成误差。本机 CPU geometry、geometry_bvh、transport_lambert 均通过。完整命令和容差见 [MT1](metal-geometry.md)。离线 CI 制品按该源码提交复测。用户验收 Pending。

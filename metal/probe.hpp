@@ -40,6 +40,7 @@ struct Context {
 };
 
 Context open_context(const std::string& development_shader = {});
+id<MTLComputePipelineState> compute_pipeline(const Context&, NSString* name);
 void encode_pattern(const Context& context, id<MTLCommandBuffer> command,
                     id<MTLBuffer> film, std::uint32_t width, std::uint32_t height);
 
