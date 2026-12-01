@@ -13,3 +13,7 @@ Debug 三项 CTest 通过。首次 Lambert 常量环境测试发现斜向次级�
 ## PT2
 
 Debug 四项 CTest 通过。build/debug/test_geometry_bvh 用 6000 条固定射线分别比较 closest/any，2123 条射线命中，brute/equal/SAH 图元测试数 2161765/67321/51832；详细边界与栈证明见 geometry-validation.md。恢复时用 ctest --preset debug -R geometry_bvh 重跑，CLI 可用 --accel brute|equal|sah。
+
+## PT3
+
+Debug 五项 CTest 通过。独立面积积分 2.18605，四 seed 的 BSDF/NEE/MIS 均值 2.18829/2.19200/2.18768。三个错误实现分别触发均值断言，命令与数值见 transport-estimators.md。恢复时先运行 ctest --preset debug -R transport，再运行 python3 tests/transport_mutations.py。

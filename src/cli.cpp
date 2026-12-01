@@ -11,7 +11,7 @@ struct Options {
     std::uint64_t seed=1;
     std::string scene="cornell";
     pt::Accel accel=pt::Accel::Sah;
-    pt::Integrator integrator=pt::Integrator::Bsdf;
+    pt::Integrator integrator=pt::Integrator::Mis;
     std::filesystem::path output="render.png";
 };
 template<class T> T integer(std::string_view s,T lo,T hi) {
@@ -22,7 +22,7 @@ template<class T> T integer(std::string_view s,T lo,T hi) {
 }
 void help() {
     std::cout<<"pt_cli [--headless] --scene pattern|cornell --width W --height H --spp N --seed N\n"
-               "       --integrator bsdf|normal|albedo|depth --accel brute|equal|sah --threads N --max-depth N --output name.png|name.pfm\n"
+               "       --integrator bsdf|nee|mis|normal|albedo|depth --accel brute|equal|sah --threads N --max-depth N --output name.png|name.pfm\n"
                "Writes sibling PNG, linear PFM and JSON files. Use --version for build identity.\n";
 }
 }
@@ -50,6 +50,8 @@ int main(int argc,char** argv) try {
         }
         else if(key=="--integrator") {
             if(v=="bsdf") o.integrator=pt::Integrator::Bsdf;
+            else if(v=="mis") o.integrator=pt::Integrator::Mis;
+            else if(v=="nee") o.integrator=pt::Integrator::Nee;
             else if(v=="albedo") o.integrator=pt::Integrator::Albedo;
             else if(v=="normal") o.integrator=pt::Integrator::Normal;
             else if(v=="depth") o.integrator=pt::Integrator::Depth;
