@@ -77,3 +77,7 @@ MT0 探针使用 67 条有效记录及 29 条尾部哨兵。原生 MTKView 以 d
 本节源码提交保存原生参数面板、轨道相机、请求合并、旧提交丢弃和绑定样本边界的异步保存。[窗口设计与复现](metal-viewer.md)。真实窗口测试在旧 GPU 命令完成而 CPU 尚未消费时连续输入，相机与场景只有最新请求发布；在途 trace 和 live Film 高水位均为 1，退出后均为 0。保存的 802×538、2 spp Gallery PNG/PFM 逐通道对照通过。首次自检的合成滚轮由 NSWindow 转发时未送达目标，诊断记录 yaw、pitch 已变但 zoom 仍为 1；改为把真实 NSEvent 送到应用的 MTKView 滚轮响应方法，确认 24 像素滚动量和 zoom 改变。原 CPU 桌面 CTest 9/9，实际 OpenGL 显示标尺 391 个通道比较点通过。
 
 新增近边数值回归：保持 just-below-0.02 的 host GGX delta 分类；对常量坐标轴精确处理三角形命中点与矩形灯端点，避免射线偏移穿过 8 个 float ULP 的邻近发射体；错误计数饱和保留失败状态。真实设备求交、材质/光输运、暂停恢复及真实窗口校准均通过。用户验收 Pending。MT5 将记录完整导出与 trace-only 两种时间边界，独立运行捕获。
+
+## MT5 · 等工作量计时、收敛与 GPU 捕获
+
+实测代码 `af3b194aa10ba14994135c72d30778ac1cc18ac4`。M5 Pro 的正式离线库完成 68 次进程运行，固定工作量每组 3 次暖运行，另存首轮与 GPU 暖 pass。1280×720 Gallery 的等工作量墙钟配对中位数 CPU/Metal 为 4.635，小尺寸 Lab 为 0.159。batch 1/4 的 PFM 每轮相同；更大单批未带来稳定 GPU 区间缩短。192×128 真实 GPUTraceDocument 含 trace/render/blit 命令和捕获纹理。独立转换同设置 PFM，全部 24,576 像素最大通道误差 0。窗口另行用 WindowServer 取得本窗口 PNG。此机没有完整 Xcode GUI，GPU debugger IDE 回放尚未运行；直接检查捕获文档的证据可复验。用户验收 Pending。[性能](PERFORMANCE.md) · [原生窗口实屏](evidence/metal/mt5/metal-window.png)。
