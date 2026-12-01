@@ -1,0 +1,61 @@
+{
+  "accessibility_trusted" : false,
+  "capture_command_flags" : [
+    "-x",
+    "-o",
+    "-a",
+    "-l<owned-window-id>"
+  ],
+  "controls" : {
+    "bounds_points" : {
+      "Height" : 308,
+      "Width" : 258,
+      "X" : 180,
+      "Y" : 153
+    },
+    "capture_exit" : 0,
+    "owner_pid" : 36721,
+    "png" : "\/Users\/grahm\/Documents\/ChatGPT\/PathTraceLab-metal\/artifacts\/mt6-1fb97ea\/metal\/ordinary\/ordinary-controls.png",
+    "png_height" : 616,
+    "png_width" : 516,
+    "title_after_capture" : "Render Controls",
+    "title_before_capture" : "Render Controls",
+    "window_id" : 74948
+  },
+  "cwd" : "\/Users\/grahm\/Documents\/ChatGPT\/PathTraceLab Metal 离线验收\/1fb97ea",
+  "errors" : [
+
+  ],
+  "main" : {
+    "bounds_points" : {
+      "Height" : 408,
+      "Width" : 620,
+      "X" : 446,
+      "Y" : 153
+    },
+    "capture_exit" : 0,
+    "owner_pid" : 36721,
+    "png" : "\/Users\/grahm\/Documents\/ChatGPT\/PathTraceLab-metal\/artifacts\/mt6-1fb97ea\/metal\/ordinary\/ordinary-main.png",
+    "png_height" : 816,
+    "png_width" : 1240,
+    "spp_before_capture" : 98,
+    "title_after_capture" : "PathTraceLab · Metal · Apple M5 Pro · cornell · G2 · 102 spp · 1240×760 · nonfinite 0",
+    "title_before_capture" : "PathTraceLab · Metal · Apple M5 Pro · cornell · G2 · 98 spp · 1240×760 · nonfinite 0",
+    "window_id" : 74947
+  },
+  "passed" : true,
+  "quit_actions" : [
+    "NSRunningApplication.terminate sent=true"
+  ],
+  "scope" : "Own-PID one-window captures; child windows and shadows excluded",
+  "spp_goal_reached" : true,
+  "viewer" : "\/Users\/grahm\/Documents\/ChatGPT\/PathTraceLab Metal 离线验收\/1fb97ea\/bin\/pt_metal_viewer",
+  "viewer_arguments" : [
+
+  ],
+  "viewer_exit_reason" : "exit",
+  "viewer_exit_status" : 0,
+  "viewer_exited" : true,
+  "viewer_pid" : 36721,
+  "wait_for_samples_seconds" : 3.4629989999812096
+}

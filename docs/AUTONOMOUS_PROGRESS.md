@@ -91,3 +91,9 @@ MT0 探针使用 67 条有效记录及 29 条尾部哨兵。原生 MTKView 以 d
 `d67391c42bf73bfe110217a28d7ea3cbbc63a954` 的正式包在独立中文路径通过 CPU、GPU 数值、三场景 PNG/PFM/JSON、144 次多 seed 渲染和无参数普通窗口。三个主程序自报相同 Release SHA。[Native Metal CI](https://github.com/Graham1019/PathTraceLab/actions/runs/46706194229) 完成真实 offline MSL 编译、安装和可移动 ZIP 往返，[CPU CI](https://github.com/Graham1019/PathTraceLab/actions/runs/46706194073) 完成 macOS、Windows、Linux 的 Debug/Release 以及两份原桌面包。普通窗口在 1240×760 像素达到 99 spp，设备 Apple M5 Pro，错误计数 0，退出码 0。
 
 首版冻结包的后台 checker 因键盘焦点不在窗口而提前失败，生命周期驱动中系统也吞掉了合成拖动。按窗口归属、可见性、原生事件命中修正这两项测试，并保留零时间戳回退的独立可见像素要求。对有正呈现时间戳的独立截图验证，另报未遮挡数和窗口表面对照结果。Metal 预设在每次构建时检查 host、shader 和构建输入的脏状态，纯 CPU 预设沿用既有版本机制。正式候选按本节提交重新构建。
+
+### MT6 · 正式候选验证通过
+
+源码 `1fb97eaba63cff5cf2aa73a1252dedfda9ffd561`。M5 Pro 以中文空格仓库外安装目录为 cwd，运行正式编译包：3 个可执行文件身份一致、12 个 MSL 入口及全部安装成员通过验证。ZIP 478274 字节，SHA-256 `4d5782b7cdc2166bf92b19df70a03f17f415efa05a76d7a773470acee402d2af`。三场景各渲染 161×113、16 spp。固定 ABI、几何、Film、材质、分批输出和三条负例通过。617604 个棋盘像素、549 个首命中参考点、153700 个渐进显示像素的最大码差均为 0。真实窗口生命周期维持一个在途提交与一个 Film，丢弃 3 条旧结果，退出时两项均为 0。无参数普通 viewer 的主画面及面板由 WindowServer 以本进程窗口 ID 单独截取，1240×760 的默认 Cornell 标题在截图前后从 98 增至 102 spp，关闭后退出码 0。
+
+本机纯 CPU Debug/Release/原桌面分别运行完整 CTest，均为 9/9；旧 OpenGL 窗口 391 个校准点最大码差为 0。正式性能和捕获使用 `af3b194aa10ba14994135c72d30778ac1cc18ac4`。从该提交至正式候选，路径采样、BVH、材质、Film 精度与 RNG 均相同；变化集中在包收据、窗口验证、文档和测试。[阶段冻结与复现](metal-delivery.md)。此后仅补充交付文档与运行证据；最终 PR 页列出准确 head、对应 CI 及实际发布给审查者的 ZIP 摘要。用户验收全部 Pending。

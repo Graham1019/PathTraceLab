@@ -1,0 +1,235 @@
+{
+  "backend": "metal",
+  "source_sha": "1fb97eaba63cff5cf2aa73a1252dedfda9ffd561",
+  "archive": "PathTraceLab-Metal-arm64-1fb97eaba63cff5cf2aa73a1252dedfda9ffd561.zip",
+  "archive_bytes": 478274,
+  "archive_sha256": "4d5782b7cdc2166bf92b19df70a03f17f415efa05a76d7a773470acee402d2af",
+  "manifest_sha256": "b98521b9dba5cd1086ace8485a72dc935e87cfe4e047db5cd22f817929ea2946",
+  "device_info": {
+    "backend": "metal",
+    "configuration": "Release",
+    "device": "Apple M5 Pro",
+    "device_available": true,
+    "logical_processors": 18,
+    "max_buffer_length": 30150672384,
+    "os": "Version 26.7.3 (Build 25G342)",
+    "physical_memory_bytes": 51539607552,
+    "registry_id": 4294968609,
+    "source_sha": "1fb97eaba63cff5cf2aa73a1252dedfda9ffd561",
+    "supports_raytracing": true,
+    "thermal_state": "nominal",
+    "unified_memory": true
+  },
+  "normal_launch": {
+    "argv": [],
+    "title": "PathTraceLab · Metal · Apple M5 Pro · cornell · G2 · 98 spp · 1240×760 · nonfinite 0",
+    "exit": 0,
+    "quit": [
+      "NSRunningApplication.terminate sent=true"
+    ]
+  },
+  "calibration": {
+    "pixels_checked": 617604,
+    "max_channel_error": 0,
+    "presented_time_s": 0,
+    "passed": true
+  },
+  "display": {
+    "pixels_checked": 153700,
+    "max_channel_error": 0,
+    "spp": 96,
+    "presented_time_s": 253481.31529391673,
+    "passed": true
+  },
+  "lifecycle": {
+    "passed": true,
+    "submissions": 15,
+    "completions": 15,
+    "stale_drops": 3,
+    "max_inflight": 1,
+    "max_live_films": 1,
+    "max_film_bytes": 8629536,
+    "final_inflight": 0,
+    "final_live_films": 0,
+    "saved": {
+      "height": 538,
+      "generation": 18,
+      "spp": 2,
+      "width": 802,
+      "pfm": "lifecycle-save.pfm",
+      "png": "lifecycle-save.png",
+      "peak_hdr": 18.314767837524414,
+      "max_png_code_error": 0,
+      "metadata": "lifecycle-save.json"
+    }
+  },
+  "independent_export": {
+    "backend": "metal",
+    "source_sha": "1fb97eaba63cff5cf2aa73a1252dedfda9ffd561",
+    "width": 31,
+    "height": 19,
+    "spp": 11,
+    "batches": [
+      1,
+      7,
+      7
+    ],
+    "linear_payload_sha256": "e25a7f73ee921cc6be05ea9b0c5368b56e8e8872213eb6d56a27208e79f0d04f",
+    "ok": true
+  },
+  "all_relocated_outputs": {
+    "archive-check.json": {
+      "bytes": 374,
+      "sha256": "84fdb76056b0ea820903ec9f0555079d39191397c5e8cc7177d32fbfcb00dc6e"
+    },
+    "checker/composited-window-7E0A397C-E0CC-460E-B11E-796F1D8C5D29.png": {
+      "bytes": 205824,
+      "sha256": "48041baae215de9caffbd647b7e88e1982641fed03b34f171667186dc1fa8cc5"
+    },
+    "checker/mt0-metal-window.json": {
+      "bytes": 3928,
+      "sha256": "595e8d70da438517032a310702cd23c6cdb152d4b46a6becfd8e420f21c62ba9"
+    },
+    "checker/mt0-metal-window.png": {
+      "bytes": 14300,
+      "sha256": "e911fe9a063bec0b106fca31a3ffe001d7ea64efb38c6397f572da23e9c54a7b"
+    },
+    "cornell.json": {
+      "bytes": 797,
+      "sha256": "b3d0f86de02cf097a9a1bdbebbc1c31cac2f2b78194ce2558c2ce21bdcff1aa2"
+    },
+    "cornell.pfm": {
+      "bytes": 218332,
+      "sha256": "d854c55845927458d75abeb322d3640273cabad6dd853316013d938068de2c86"
+    },
+    "cornell.png": {
+      "bytes": 54773,
+      "sha256": "10229ddba778143d5a1af3e690e7bd8d158c6278d496aaa581565190fc56c3c9"
+    },
+    "cornell.stdout": {
+      "bytes": 854,
+      "sha256": "fdde24275efcf5450d4a42063de6fdad59bc1cd1b040da11b5f8af08de231400"
+    },
+    "device.json": {
+      "bytes": 379,
+      "sha256": "ff06c84dcecbc4ac4f4b4aee061fbbc52ef395992bdfa1eee72da6383af80999"
+    },
+    "display/composited-window-B6BE6586-3165-4397-99A9-FF29427A92E8.png": {
+      "bytes": 277220,
+      "sha256": "132c178dd785ae7c6dde6c1e84943c84ea9827fc09a798371313849122efdb72"
+    },
+    "display/mt2-cornell.png": {
+      "bytes": 277839,
+      "sha256": "c4dd2d1982b63ec8df11e5de302ccd02fbb2caea5a0dc68b09039c9de62cf014"
+    },
+    "display/mt2-progressive.json": {
+      "bytes": 3216,
+      "sha256": "21b255b0b669db85ec8cbc31b953fbef39fdc6a74b2605d0ba1b01191163850f"
+    },
+    "export-check.json": {
+      "bytes": 244,
+      "sha256": "642efa78bc5fc88a6bff30ad889e67afc755305acdf497e20b36f56ecf60a7cd"
+    },
+    "film-check.json": {
+      "bytes": 4037,
+      "sha256": "273f846dcb36d309e83559db8a3dba0f7a3af58e22f2e30542f332bfd1efa78c"
+    },
+    "first-hit/mt1-first-hit.json": {
+      "bytes": 1595,
+      "sha256": "9f6f13b2749a0420204d0bf707d9a7e7fa32921bd6a1803fbe447a26e0b26c0a"
+    },
+    "first-hit/mt1-first-hit.png": {
+      "bytes": 16498,
+      "sha256": "f2294898b0fdcdec7f5ebc626d5ef3db9842511b60cd7db6fdde8700110b0262"
+    },
+    "gallery.json": {
+      "bytes": 796,
+      "sha256": "6981fa6117bceed693571258c8906eeb38c7e0ef19f097e474b661b66698f179"
+    },
+    "gallery.pfm": {
+      "bytes": 218332,
+      "sha256": "8c1ee15f51ba4f879d8cd2723744172072822727a4d0a8219c0971ec720c2ff7"
+    },
+    "gallery.png": {
+      "bytes": 54773,
+      "sha256": "c4747ab91f547953afa1c306464e8f68c1dfb22eb44b14d6f58e96c3a051a8c3"
+    },
+    "gallery.stdout": {
+      "bytes": 863,
+      "sha256": "cbcbc128429dcc7b2102842991fa1e9501d67a4561f949b6a8806222b8879ec7"
+    },
+    "geometry-check.json": {
+      "bytes": 5327,
+      "sha256": "bccfa0100de065fcfb0aaaa66035dc4f1757666f56e75b05cf3bee9d1320d3b9"
+    },
+    "lab.json": {
+      "bytes": 779,
+      "sha256": "0dbd6ffa70647958562e6fab3a9fa60ec22f5308a5de553265a1d4256a9aece2"
+    },
+    "lab.pfm": {
+      "bytes": 218332,
+      "sha256": "87cd0da57c3cc754b9b8e950330ddc8fbc9f4944b1ed5a2f1240797ae6e5fcff"
+    },
+    "lab.png": {
+      "bytes": 54773,
+      "sha256": "d52db26e4f219fcafb54919721ad0e9a4a9e4e655315244398e1b74ca2a04633"
+    },
+    "lab.stdout": {
+      "bytes": 837,
+      "sha256": "36d277a570337ad26349ab9dac79c61d98081d0301cc5925637f1209db376eb2"
+    },
+    "lifecycle/lifecycle-save.json": {
+      "bytes": 612,
+      "sha256": "337ae89e3c3e0badcaca60ae501326455331d40a00d893dd5ac9a0504c5aee9b"
+    },
+    "lifecycle/lifecycle-save.pfm": {
+      "bytes": 5177728,
+      "sha256": "3f0467f5ec8db68c2e754020d97c75bb4a19c615d38a6d226900327e6c43cd5e"
+    },
+    "lifecycle/lifecycle-save.png": {
+      "bytes": 1295142,
+      "sha256": "e8762423b3b384c79cb4733bbf3166ddf39ba1f221673ae12e6e64fb95ba3b88"
+    },
+    "lifecycle/metal-events.jsonl": {
+      "bytes": 7363,
+      "sha256": "517af08e56b95fa2f295981a492913c2ff3721777bf7b3e906ae45c91aa2e75f"
+    },
+    "lifecycle/mt4-lifecycle.json": {
+      "bytes": 13045,
+      "sha256": "1a7a0a6a8e2b59450fccaaca1cff902413632e09d61307aad510feb32cbc8d44"
+    },
+    "mutations.json": {
+      "bytes": 1834,
+      "sha256": "b78cd241f2fbcc39245a3699489597cdae2cf66d1fa3b0e03acb77760e2119b8"
+    },
+    "ordinary/ordinary-controls.png": {
+      "bytes": 53042,
+      "sha256": "92ccd798ef4c5c91b363ae782e023e1905cab28e7739bbff001afa8f6e2b63ed"
+    },
+    "ordinary/ordinary-main.png": {
+      "bytes": 1262064,
+      "sha256": "d8c23ddce94cd9c044cf99825273f1f90d340b28f08b192014cb2c4ce4dcfa42"
+    },
+    "ordinary/ordinary-window.json": {
+      "bytes": 1883,
+      "sha256": "19fca3da9f323b83a8d43fda0dff440dd465dc81fdd94d3805817320a6842468"
+    },
+    "ordinary-stdout.json": {
+      "bytes": 1883,
+      "sha256": "19fca3da9f323b83a8d43fda0dff440dd465dc81fdd94d3805817320a6842468"
+    },
+    "probe.json": {
+      "bytes": 1260,
+      "sha256": "18fbd6784d9bad38aaddb9871959d207ddb2c9508ef1571de9f99df2a4b080bf"
+    },
+    "transport-check.json": {
+      "bytes": 10359,
+      "sha256": "5aadfc0b1ccdfc18c827e5d957058b5b7346d123c9eb78e3d1fbf13e373e9dd0"
+    },
+    "version.txt": {
+      "bytes": 49,
+      "sha256": "961253d7f87aa3ebf9376e633af532b8fbef98aeab8dc7a9799772f353ef96c8"
+    }
+  },
+  "acceptance": "Pending"
+}
