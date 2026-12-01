@@ -61,6 +61,8 @@ Vec3 radiance(const Scene& scene, const Intersector* accel, const Ray& primary, 
               uint64_t sample, uint64_t seed, int maxDepth, Integrator integrator, PathStats& stats) {
     Vec3 result{}, beta{1,1,1}, previousPosition{};
     double previousPdf = 0;
+    bool previousDelta = true;
+    double etaScale = 1;
     Ray ray = primary;
     constexpr double infinity = std::numeric_limits<double>::infinity();
     for (int bounce=0; ; ++bounce) {
@@ -83,7 +85,7 @@ Vec3 radiance(const Scene& scene, const Intersector* accel, const Ray& primary, 
 
         if (hit.frontFace && maxComponent(mat.emission) > 0) {
             double weight = 1;
-            if (bounce > 0 && integrator != Integrator::Bsdf) {
+            if (bounce > 0 && !previousDelta && integrator != Integrator::Bsdf) {
                 if (const RectangleLight* light = emitterForHit(scene,hit.primitive)) {
                     const Vec3 offset = hit.position-previousPosition;
                     const double competingPdf = lightPdf(scene,*light,offset,normalized(offset));
@@ -93,12 +95,12 @@ Vec3 radiance(const Scene& scene, const Intersector* accel, const Ray& primary, 
             result = result + beta * mat.emission * weight;
             checkFinite(result,pixel,sample,bounce,"emitted radiance");
         }
-        if (maxComponent(mat.color) == 0) break;
+        if (mat.type == MaterialType::Lambert && maxComponent(mat.color) == 0) break;
         if (bounce >= maxDepth) { ++stats.depthLimits; break; }
         const uint32_t base = 2 + static_cast<uint32_t>(bounce) * 8;
         const auto random = [&](uint32_t d) { return sample1D(pixel,sample,base+d,seed); };
         const Vec3 wo = -ray.direction;
-        if (integrator != Integrator::Bsdf && !scene.lights.empty()) {
+        if (integrator != Integrator::Bsdf && !isDelta(mat) && !scene.lights.empty()) {
             result = result + beta * sampleDirect(scene,accel,hit,mat,n,wo,random(0),random(1),random(2),integrator,stats.trace);
             checkFinite(result,pixel,sample,bounce,"direct radiance");
         }
@@ -108,8 +110,10 @@ Vec3 radiance(const Scene& scene, const Intersector* accel, const Ray& primary, 
         checkFinite(beta,pixel,sample,bounce,"throughput");
         previousPosition = hit.position;
         previousPdf = next.pdf;
+        previousDelta = next.delta;
+        etaScale *= next.etaScale;
         if (bounce >= 3) {
-            const double survival = std::clamp(maxComponent(beta),0.05,0.95);
+            const double survival = std::clamp(maxComponent(beta)*etaScale,0.05,0.95);
             if (random(6) >= survival) break;
             beta = beta / survival;
         }

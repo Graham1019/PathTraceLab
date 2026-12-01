@@ -17,3 +17,7 @@ Debug 四项 CTest 通过。build/debug/test_geometry_bvh 用 6000 条固定射�
 ## PT3
 
 Debug 五项 CTest 通过。独立面积积分 2.18605，四 seed 的 BSDF/NEE/MIS 均值 2.18829/2.19200/2.18768。三个错误实现分别触发均值断言，命令与数值见 transport-estimators.md。恢复时先运行 ctest --preset debug -R transport，再运行 python3 tests/transport_mutations.py。
+
+## PT4
+
+Debug 六项 CTest 通过。Release 生成 72×54、12 spp 的 gallery（artifacts/pt4/gallery.png）。build/release/test_transport_bsdf 验证双向 Fresnel、临界角、球体两界面和 delta 后命中灯。粗糙度 0.55 的红通道能量采样 0.72725、独立积分 0.72649。三组完整参数、材料近似与场景说明见 transport-materials.md。恢复时用 ctest --preset debug -R transport_bsdf 检查材质。

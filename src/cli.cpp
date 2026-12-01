@@ -21,7 +21,7 @@ template<class T> T integer(std::string_view s,T lo,T hi) {
     return v;
 }
 void help() {
-    std::cout<<"pt_cli [--headless] --scene pattern|cornell --width W --height H --spp N --seed N\n"
+    std::cout<<"pt_cli [--headless] --scene pattern|cornell|gallery|lab --width W --height H --spp N --seed N\n"
                "       --integrator bsdf|nee|mis|normal|albedo|depth --accel brute|equal|sah --threads N --max-depth N --output name.png|name.pfm\n"
                "Writes sibling PNG, linear PFM and JSON files. Use --version for build identity.\n";
 }

@@ -10,7 +10,7 @@ A rectangle is exactly two emissive triangles. Only its winding front emits. Eac
 | NEE | Sample a point on a light and continue with the BSDF | Suppress emission from registered lights that the previous scatter could sample |
 | MIS | Weight the light sample by pLight² / (pLight² + pBsdf²) | Weight registered emitters by pBsdf² / (pBsdf² + pLight²) |
 
-Camera hits and delta chains see full emission. The environment is evaluated on escape and has no explicit sampling technique. A depth of N permits N scattering events; the following segment can still hit emission. Every reflective vertex where the depth limit stops scattering increments depthLimits. This truncates transport. After the fourth scatter, roulette uses a survival probability bounded to [0.05,0.95] and divides surviving throughput by that probability.
+Camera hits and delta chains see full emission. The environment is evaluated on escape and has no explicit sampling technique. A depth of N permits N scattering events; the following segment can still hit emission. Every reflective vertex where the depth limit stops scattering increments depthLimits. This truncates transport. After the fourth scatter, roulette uses maxComponent(beta) times the cumulative eta correction, bounded to [0.05,0.95] and divides surviving throughput by that probability.
 
 ## Tests
 
