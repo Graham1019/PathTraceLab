@@ -12,9 +12,38 @@ void require(bool value, const char* name) {
 void near(double value, double expected, const char* label) {
     require(std::abs(value - expected) < 1e-12, label);
 }
+
+void tangentIntervals() {
+    // At z=0 this ray is exactly one radius from the center, at t=1 for every scale.
+    for (double radius : {0x1p-10, 1.0, 0x1p10}) {
+        std::vector<Primitive> scene{Primitive::sphere({}, radius, 0)};
+        for (Accel mode : {Accel::Brute, Accel::Equal, Accel::Sah}) {
+            Intersector index(scene, mode);
+            auto check = [&](double x, double lo, double hi, bool expected, double t) {
+                Ray ray{{x * radius, 0, radius}, {0, 0, -radius}};
+                TraceStats stats;
+                Hit hit;
+                require(index.closest(ray, lo, hi, hit, stats) == expected, "tangent closest interval");
+                require(index.any(ray, lo, hi, stats) == expected, "tangent any interval");
+                if (expected) near(hit.t, t, "independent sphere chord distance");
+            };
+            check(1, 0, 2, true, 1);
+            check(1, 1, 2, false, 0);
+            check(1, 0, 1, false, 0);
+            check(1, 2, 3, false, 0);
+            check(1, 0, 0.5, false, 0);
+            constexpr double x = 1 - 0x1p-10;
+            const double halfChord = std::sqrt((1-x)*(1+x));
+            check(x, 0, 1, true, 1 - halfChord);
+            check(x, 1, 2, true, 1 + halfChord);
+            check(1 + 0x1p-10, 0, 2, false, 0);
+        }
+    }
+}
 }
 
 int main() {
+    tangentIntervals();
     Hit h;
     const auto sphere = Primitive::sphere({0,0,0}, 1, 3);
     const auto triangle = Primitive::triangle({-1,-1,0},{1,-1,0},{0,1,0}, 7);

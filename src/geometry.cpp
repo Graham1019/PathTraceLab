@@ -36,12 +36,17 @@ bool sphereHit(const Primitive& sphere, const Ray& ray, double tMin, double tMax
     const double height2 = sphere.radius * sphere.radius - dot(perpendicular, perpendicular) / a;
     if (height2 < 0) return false;
     const double b = dot(oc, ray.direction);
-    const double q = -b - std::copysign(std::sqrt(a * height2), b);
-    const double ocLength = length(oc);
-    const double c = (ocLength - sphere.radius) * (ocLength + sphere.radius);
-    double first = q == 0 ? -b / a : q / a;
-    double second = q == 0 ? first : c / q;
-    if (first > second) std::swap(first, second);
+    double first = -b / a, second = first;
+    if (height2 > 0) {
+        const double q = -b - std::copysign(std::sqrt(a * height2), b);
+        if (q != 0) {
+            const double ocLength = length(oc);
+            const double c = (ocLength - sphere.radius) * (ocLength + sphere.radius);
+            first = q / a;
+            second = c / q;
+            if (first > second) std::swap(first, second);
+        }
+    }
     double t = first;
     if (!(t > tMin && t < tMax)) t = second;
     if (!(t > tMin && t < tMax)) return false;
