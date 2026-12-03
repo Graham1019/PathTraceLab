@@ -16,6 +16,7 @@ struct RenderSettings {
     int timeMs=0;
     bool reverseTiles=false;
 };
+Camera orbitCamera(Camera camera, const RenderSettings& settings);
 struct Snapshot {
     std::uint64_t generation;
     Film film;

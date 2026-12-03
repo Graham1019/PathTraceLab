@@ -54,3 +54,23 @@ python3 scripts/benchmark.py --cli build/release/pt_cli \
 ```
 
 逐次参数、输出 SHA-256、深度截断计数、进程总耗时和 CLI 计时见 [原始数据](evidence/benchmark.json)。本节实验均由 headless CLI 运行。真实窗口的纹理上传和显示计时见[窗口验证](viewer.md)。
+
+## MT5 · Apple M5 Pro，Metal 与 CPU 等工作量实验
+
+实测源码 `af3b194aa10ba14994135c72d30778ac1cc18ac4`，Release、预编译 MSL 2.4、MIS、SAH、深度 6、8 spp、seed 101、默认机位。CPU 固定六线程，Metal 使用 float32。在两把独占锁内记录了 68 个进程运行，热状态采样均为 nominal。下表包括进程启动、分配、全部采样、最终读回（Metal）以及 PNG/PFM/JSON 导出。每个暖运行组有 3 次独立进程，P95 使用最近秩。首次进程、每轮及 GPU 单命令分项另见数据。
+
+| 场景 / 像素 | CPU 中位数 / P95（ms） | Metal 中位数 / P95（ms） | 配对完整墙钟 CPU/Metal 中位数 |
+|---|---:|---:|---:|
+| Lab 48×36 | 7.499 / 7.653 | 47.113 / 50.881 | 0.159 |
+| Gallery 640×480 | 703.438 / 709.531 | 183.247 / 186.851 | 3.872 |
+| Gallery 1280×720 | 1844.180 / 1885.543 | 402.766 / 411.487 | 4.635 |
+
+**批大小实验。** 在完全相同的 8 spp 输入下，对照每个 command buffer 追踪 1 或 4 spp。每一对导出的 PFM SHA-256 相同。三种尺寸的 trace-only GPU 总时间比值（batch 1/4）中位数为 0.862、0.989、0.993。把四次提交合并后的 GPU 执行区间在这里没有缩短，大图差距约 1%，三轮不足以证明稳定收益。保留已有选择参数与 CLI 默认 4，交互窗口每次 1 spp。没有引入额外的调度代码。1280×720 的离屏 display-only GPU 区间中位数约 0.103 ms。命令提交、GPU 区间、读回及编码明细互相独立，离屏实验没有 present/swap。
+
+**300 ms 采样预算。** Lab 48×36，用两个独立高采样 CPU 参考的均值比较线性 RGB。三个 seed 的中位数为 CPU 579 spp / RMSE 0.006694，Metal 385 spp / RMSE 0.007791。时间预算按各后端完成整次采样的边界停止，另记实际采样和进程墙钟。这个小尺寸高频提交结果不能推广到 Gallery 大图。
+
+**设计取舍。** 捕获中 Gallery 的 429 个图元、305 个 SAH 节点只需一次 megakernel dispatch 即可访问。大图的受控 GPU 时间主要在 trace，离屏显示只占很小一部分。当前证据支持保留可与 CPU 对照的单队列软件 BVH；若更复杂场景显示遍历或材质分歧成为瓶颈，可再做等工作量的硬件遍历或分队列 wavefront 实验。本轮没有测量这两种替代架构。
+
+[完整轮次与首轮结果](evidence/metal/mt5/report.md) · [分项统计](evidence/metal/mt5/summary.json) · [测量方法](metal-benchmark-method.md) · [捕获与计时](metal-profiling.md) · [真实捕获文件检查截图](evidence/metal/mt5/capture-inspection.png)
+
+全部 68 行原始测量保留各次 CLI 参数、退出码、分项时间、输出大小及 SHA-256。原始图像和逐程序输出位于实验机的 `artifacts/mt5-af3b194/mt5-2se709u_/`；压缩记录可直接运行 `gzip -dc` 阅读。[原始实验行](evidence/metal/mt5/rows.jsonl.gz) · [热状态](evidence/metal/mt5/device-history.json.gz) · [外部进程采样](evidence/metal/mt5/process-samples.jsonl.gz)

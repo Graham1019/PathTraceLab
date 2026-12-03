@@ -1,25 +1,24 @@
 # PathTraceLab
 
-C++20 CPU 渐进路径追踪器。相机停止后逐步收敛。Cornell Box 展示漫反射颜色串扰，Material Gallery 展示粗糙金属与玻璃，Sampling & BVH Lab 提供相同几何上的估计器和加速结构对照。
+在 Cornell Box 观察间接照明与颜色串扰，在 Material Gallery 调整粗糙金属、观察玻璃折射，在 Sampling & BVH Lab 比较光照估计器与遍历方式。两个后端共享三个程序化场景、相机和线性 HDR 输出协议。
 
-**运行包**解压后启动 `bin/pt_viewer`（Windows 为 `bin/pt_viewer.exe`）。拖动图像环绕、滚轮缩放，左栏切换场景和算法。在同一目录运行以下命令，可生成线性 PFM、显示 PNG 和参数 JSON。
+| 后端 | 无窗口渲染 | 交互预览 |
+|---|---|---|
+| C++20 CPU | `pt_cli`，double 路径积分和累积，macOS、Windows、Linux | `pt_viewer`，OpenGL 4.1 桌面包，macOS、Windows |
+| 原生 Metal | `pt_metal_cli`，float32 软件 BVH 和路径采样，Apple Silicon Mac | `pt_metal_viewer`，AppKit 与 MTKView 直接显示 GPU Film |
+
+**Apple Silicon Mac** 使用 macOS 15 或更高版本。解压 Metal 包，在包根目录执行以下命令。拖动环绕，滚轮缩放，空格暂停或恢复，S 保存。Render Controls 面板可以切换场景、估计器、铜球粗糙度与曝光。Metal 包内的 `docs/metal-package.md` 和 `docs/metal-viewer.md` 分别附有校验步骤和窗口操作说明。
+
+```sh
+python3 scripts/with_lab_lock.py gpu -- bin/pt_metal_viewer
+```
+
+**CPU 桌面包** 解压后启动 `bin/pt_viewer`，Windows 使用 `bin/pt_viewer.exe`。CPU CLI 可在输出父目录已存在时直接生成同名 PNG、线性 PFM 和 JSON。Metal 包也包含 `pt_cli`，可以在同一台 Mac 上复现参考结果。[构建与 CLI](docs/BUILD.md)
 
 ```sh
 ./bin/pt_cli --scene gallery --width 320 --height 220 --spp 64 --threads 4 --output gallery.png
 ```
 
-**从源码运行**时，核心预设只需 C++ 工具链和测试用 Python。桌面预设额外启用 GLFW 3.4、OpenGL 4.1 Core 与 Dear ImGui 1.91.9b。
+[构建依赖](docs/DEPENDENCIES.md) · [渲染约定](docs/RENDERING_CONVENTIONS.md) · [资产来源](docs/ASSET_LICENSES.md) · [用户验收](docs/USER_ACCEPTANCE.md)
 
-```sh
-cmake --preset release && cmake --build --preset release --parallel 4
-ctest --preset release
-cmake --preset desktop && cmake --build --preset desktop --parallel 4
-```
-
-| 任务 | 文档 |
-|---|---|
-| 启动、CLI 与离线依赖 | [BUILD](docs/BUILD.md) · [DEPENDENCIES](docs/DEPENDENCIES.md) |
-| 颜色、方向、资产 | [渲染约定](docs/RENDERING_CONVENTIONS.md) · [来源](docs/ASSET_LICENSES.md) |
-| 使用者验收 | [待勾选清单](docs/USER_ACCEPTANCE.md) |
-
-仓库内还有 [架构](https://github.com/Graham1019/PathTraceLab/blob/feat/pt0-pt6-cpu-pathtracer/docs/ARCHITECTURE.md)、[验证](https://github.com/Graham1019/PathTraceLab/blob/feat/pt0-pt6-cpu-pathtracer/docs/VALIDATION.md)、[性能与收敛](https://github.com/Graham1019/PathTraceLab/blob/feat/pt0-pt6-cpu-pathtracer/docs/PERFORMANCE.md) 和 [分阶段证据](https://github.com/Graham1019/PathTraceLab/blob/feat/pt0-pt6-cpu-pathtracer/docs/AUTONOMOUS_PROGRESS.md)。
+源码仓库记录了两条执行路径、各阶段实测 SHA 和性能实验。历史 CPU 测量、Metal 捕获与可移动包分别按对应源码归档。[架构](https://github.com/Graham1019/PathTraceLab/blob/feat/mt0-mt6-metal-backend/docs/ARCHITECTURE.md) · [验证](https://github.com/Graham1019/PathTraceLab/blob/feat/mt0-mt6-metal-backend/docs/VALIDATION.md) · [性能](https://github.com/Graham1019/PathTraceLab/blob/feat/mt0-mt6-metal-backend/docs/PERFORMANCE.md) · [阶段记录](https://github.com/Graham1019/PathTraceLab/blob/feat/mt0-mt6-metal-backend/docs/AUTONOMOUS_PROGRESS.md)

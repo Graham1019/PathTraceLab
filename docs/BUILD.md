@@ -1,5 +1,7 @@
 # 构建与运行
 
+## CPU 核心与 OpenGL 桌面
+
 解压桌面包后，可直接运行 bin/pt_viewer（Windows 用 bin/pt_viewer.exe）。CLI 可在输出目录下执行，目标父目录需已存在。
 
 ```sh
@@ -34,3 +36,26 @@ cmake -S . -B build/tsan -DPT_TSAN=ON -DPT_VIEWER=OFF -DCMAKE_BUILD_TYPE=RelWith
 cmake --build build/tsan --target test_parallel --parallel 4
 ctest --test-dir build/tsan -R '^parallel$' --output-on-failure
 ```
+
+## Apple Silicon 原生 Metal
+
+解压 Metal ZIP 后，从包根目录运行以下命令。第一条启动普通窗口，关闭窗口后可依次运行两条数值命令。包内 `pt_cli` 提供同源 CPU 对照。每次保存都会写出同名 PNG、PFM 和参数 JSON。Metal 包内的 `docs/metal-package.md` 列出文件清单，`docs/metal-viewer.md` 列出窗口快捷键。
+
+```sh
+python3 scripts/with_lab_lock.py gpu -- bin/pt_metal_viewer
+python3 scripts/with_lab_lock.py gpu -- bin/pt_metal_cli --device
+python3 scripts/with_lab_lock.py gpu -- bin/pt_metal_cli --headless --scene gallery --integrator mis --accel sah --width 320 --height 220 --spp 64 --seed 73 --output metal-gallery.png
+```
+
+从源码构建时使用完整 Xcode 和可用的 `metal`、`metallib`。可在当前 shell 设置 `DEVELOPER_DIR` 为选定 Xcode 内的 `Contents/Developer`。两个专用预设的部署目标为 macOS 15.0、arm64、MSL 2.4。Release 的构建、CPU 回归与安装命令如下。Debug 使用 `mac-metal-debug` 和对应构建目录。
+
+```sh
+python3 scripts/with_lab_lock.py build -- cmake --preset mac-metal-release
+python3 scripts/with_lab_lock.py build -- cmake --build --preset mac-metal-release --parallel 3
+python3 scripts/with_lab_lock.py build -- ctest --test-dir build/mac-metal-release -C Release --output-on-failure
+python3 scripts/with_lab_lock.py build -- cmake --install build/mac-metal-release --prefix out/mac-metal
+```
+
+`PT_METAL` 控制库和 Metal CLI，`PT_METAL_VIEWER` 控制原生窗口。CPU 预设 `debug`、`release`、`desktop` 都显式关闭两者。仅安装 Command Line Tools 的开发机可使用匹配源码的 CI 安装树。开发期还可向已构建的 Metal 程序显式传入 `--development-shader` 和由 `scripts/expand_msl.py` 展开的 MSL 文件。该模式使用系统运行时编译，普通包启动读取预编译 `pt.metallib`。[依赖与版本](DEPENDENCIES.md)
+
+共享 Mac 上，CPU/离线 MSL 的重型构建与 CPU 检查从外层使用 `build`，真实设备与窗口使用 `gpu`，正式计时使用 `benchmark`。启动器持锁至进程组退出，占用冲突返回 75。Windows 和 Linux 的 CPU 构建按上节命令执行。

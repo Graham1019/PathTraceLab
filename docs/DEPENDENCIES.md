@@ -15,3 +15,9 @@
 cmake --preset desktop -DFETCHCONTENT_SOURCE_DIR_GLFW=/absolute/glfw-source -DFETCHCONTENT_SOURCE_DIR_IMGUI=/absolute/imgui-source
 cmake --build --preset desktop --parallel 4
 ```
+
+## Apple 原生后端
+
+Metal 目标使用 Apple 的 Objective-C++ 编译器、Foundation 和 Metal。原生窗口使用 AppKit、MetalKit、QuartzCore、CoreGraphics、ImageIO 和 UniformTypeIdentifiers。窗口生命周期验证通过 macOS 系统 libz 解码导出的 PNG，并比对线性 PFM。上述框架和动态库随操作系统提供。原生 Metal 构建使用仓库内 shader 源码和程序化场景。[构建选项](https://github.com/Graham1019/PathTraceLab/blob/feat/mt0-mt6-metal-backend/metal/CMakeLists.txt) · [包依赖清单](https://github.com/Graham1019/PathTraceLab/blob/feat/mt0-mt6-metal-backend/docs/metal-package.md)
+
+离线 shader 使用 MSL 2.4、macOS 15.0 arm64 目标和 `-fno-fast-math`。工作流以进程级 `DEVELOPER_DIR` 选择 Xcode 16.4，记录实际 SDK、编译器及产物来源。MT0 的 CI 记录为 Xcode 16.4（16F6）、macOS SDK 15.5、Apple metal 32023.620。CLT 的 macOS SDK 可用于 Objective-C++ 开发；普通 Metal 构建额外要求可调用的 `metal` 和 `metallib`。分发包含预编译 shader，用户可在支持的 Mac 上直接运行。[工具链实测](https://github.com/Graham1019/PathTraceLab/blob/feat/mt0-mt6-metal-backend/docs/metal-mt0.md) · [Apple Metal Toolchain 安装说明](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components)

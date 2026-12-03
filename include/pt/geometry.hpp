@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <vector>
 
 namespace pt {
@@ -70,12 +71,16 @@ public:
     double buildMilliseconds() const { return buildMs_; }
     std::size_t memoryBytes() const;
 
-private:
     struct Node {
         Aabb bounds;
         int left{-1}, right{-1};
         int begin{}, count{};
     };
+    // Views of the completed immutable tree, valid for the lifetime of this index.
+    std::span<const Node> nodes() const { return nodes_; }
+    std::span<const int> indices() const { return indices_; }
+
+private:
     int build(int begin, int end, unsigned depth, const std::vector<Aabb>& bounds,
               const std::vector<Vec3>& centers);
     bool trace(const Ray&, double tMin, double tMax, Hit* result, TraceStats&) const;

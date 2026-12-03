@@ -1,0 +1,176 @@
+// Coordinate hash matches pt::mixBits / sample1D. Project the top 24 bits
+// onto a binary32 grid, so even the largest random variate is strictly < 1.
+inline ulong pt_mix_bits(ulong x) {
+    x = (x ^ (x >> 30u)) * 0xbf58476d1ce4e5b9ul;
+    x = (x ^ (x >> 27u)) * 0x94d049bb133111ebul;
+    return x ^ (x >> 31u);
+}
+
+inline ulong pt_sample_bits(ulong pixel, ulong sample, uint dimension, ulong seed) {
+    ulong key = pt_mix_bits(seed ^ 0xd1b54a32d192ed03ul);
+    key = pt_mix_bits(key ^ pixel);
+    key = pt_mix_bits(key ^ sample ^ 0x9e3779b97f4a7c15ul);
+    return pt_mix_bits(key ^ ulong(dimension));
+}
+
+inline float pt_random_float(ulong bits) {
+    return float(uint(bits >> 40u)) * 0x1.0p-24f;
+}
+
+inline float pt_sample1d(ulong pixel, ulong sample, uint dimension, ulong seed) {
+    return pt_random_float(pt_sample_bits(pixel, sample, dimension, seed));
+}
+
+kernel void pt_rng_probe(device const ulong4 *vectors [[buffer(0)]], device uint4 *out [[buffer(1)]],
+                         constant uint &count [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+    if (i >= count) return;
+    ulong4 query = vectors[i];
+    ulong bits = pt_sample_bits(query.x, query.y, uint(query.z), query.w);
+    out[i] = uint4(uint(bits), uint(bits >> 32u), as_type<uint>(pt_random_float(bits)), uint(bits >> 40u));
+}
+
+// NEE selects a rectangle uniformly, then samples its area uniformly. Conversion to a
+// density in solid angle at the receiver includes squared distance / light-side cosine.
+inline float pt_light_pdf(thread const PtLight &light, uint lightCount, float3 offset, float3 wi) {
+    float cosine=dot(light.normal.xyz,-wi);
+    if (!(cosine>0.0f) || !lightCount) return 0.0f;
+    const float selection = 1.0f / float(lightCount);
+    return selection*dot(offset,offset)/(light.origin.w*cosine);
+}
+
+inline float pt_power_weight(float p, float other) {
+    if (!(p>0.0f)) return 0.0f;
+    float ratio=other/p;
+    return 1.0f/(1.0f+ratio*ratio);
+}
+
+inline float3 pt_direct_light(constant PtSceneInfo &info, device const PtPrimitive *primitives,
+                              device const PtNode *nodes, device const uint *indices,
+                              device const PtMaterial *materials, device const PtLight *lights,
+                              thread const PtHit &hit, thread const PtMaterial &mat,
+                              float3 n, float3 wo, float choose, float u, float v,
+                              uint integrator, bool useBvh, device atomic_uint *errors) {
+    uint lightCount=info.extra.x;
+    if (!lightCount) return float3(0);
+    uint selected=min(uint(choose*float(lightCount)),lightCount-1u);
+    PtLight light=lights[selected];
+    if (light.meta.y>=info.counts.w) {
+        pt_geometry_error(errors,0);
+        return float3(0);
+    }
+    float3 du=light.u.xyz*u, dv=light.v.xyz*v;
+    float3 target=light.origin.xyz+du+dv;
+    bool3 constantAxis=(light.u.xyz==0.0f) & (light.v.xyz==0.0f);
+    float3 targetError=select((abs(light.origin.xyz)+abs(du)+abs(dv))*pt_float_allowance,
+                              float3(0.0f),constantAxis);
+    float3 offset=target-hit.position.xyz;
+    if (dot(offset,offset)==0.0f) return float3(0);
+    float3 wi=normalize(offset);
+    float cosine=dot(n,wi);
+    if (!(cosine>0.0f)) return float3(0);
+    float pLight=pt_light_pdf(light,lightCount,offset,wi);
+    if (!(pLight>0.0f)) return float3(0);
+    PtRay segment;
+    if (!pt_shadow_ray(hit,target,targetError,light.normal.xyz,segment)) return float3(0);
+    PtHit obstacle;
+    if (pt_trace_geometry(info,primitives,nodes,indices,segment,useBvh,true,false,obstacle,errors)) return float3(0);
+    float w=integrator==2u ? pt_power_weight(pLight,pt_bsdf_pdf(mat,n,wo,wi)) : 1.0f;
+    return pt_bsdf_eval(mat,n,wo,wi)*materials[light.meta.y].emission.xyz*(cosine*w/pLight);
+}
+
+inline bool pt_path_radiance(constant PtSceneInfo &info, device const PtPrimitive *primitives,
+                             device const PtNode *nodes, device const uint *indices,
+                             device const PtMaterial *materials, device const PtLight *lights,
+                             thread const PtRay &primary, ulong pixel, uint sample, ulong seed,
+                             uint maxDepth, uint integrator, bool useBvh, thread float3 &radiance,
+                             device atomic_uint *errors) {
+    PtRay ray=primary;
+    float3 beta=float3(1.0f), previousPosition=float3(0.0f);
+    float previousPdf=0.0f, etaScale=1.0f;
+    bool previousDelta=true;
+    radiance=float3(0.0f);
+    for (uint bounce=0; bounce<=maxDepth; ++bounce) {
+        PtHit hit;
+        if (!pt_trace_geometry(info,primitives,nodes,indices,ray,useBvh,false,false,hit,errors)) {
+            if (integrator<=2u) radiance+=beta*info.environment.xyz;
+            break;
+        }
+        PtMaterial mat=materials[hit.meta.y];
+        if (mat.meta.x>2u) { pt_geometry_error(errors,0); return false; }
+        if (integrator>=3u) {
+            if (integrator==3u) radiance=mat.color.xyz;
+            if (integrator==4u) radiance=(hit.normalT.xyz+1.0f)*0.5f;
+            if (integrator==5u) radiance=float3(1.0f/(1.0f+hit.normalT.w));
+            break;
+        }
+        if (hit.meta.z && pt_max_component(mat.emission.xyz)>0.0f) {
+            float w=1.0f;
+            if (bounce > 0u && !previousDelta && integrator != 0u) {
+                for (uint j=0; j<info.extra.x; ++j) {
+                    PtLight light=lights[j];
+                    if (hit.meta.x!=light.meta.x && hit.meta.x!=light.meta.x+1u) continue;
+                    float3 offset=hit.position.xyz-previousPosition;
+                    float pLight=pt_light_pdf(light,info.extra.x,offset,normalize(offset));
+                    w=integrator==1u ? 0.0f : pt_power_weight(previousPdf,pLight);
+                    break;
+                }
+            }
+            radiance+=beta*mat.emission.xyz*w;
+        }
+        if ((mat.meta.x==0u && pt_max_component(mat.color.xyz)==0.0f) || bounce==maxDepth) break;
+        float3 n=hit.meta.z ? hit.normalT.xyz : -hit.normalT.xyz;
+        float3 wo=-ray.direction.xyz;
+        uint base=2u+8u*bounce;
+        if (integrator!=0u && !pt_is_delta(mat) && info.extra.x) {
+            float choose=pt_sample1d(pixel,sample,base,seed);
+            float u=pt_sample1d(pixel,sample,base+1u,seed), v=pt_sample1d(pixel,sample,base+2u,seed);
+            radiance+=beta*pt_direct_light(info,primitives,nodes,indices,materials,lights,hit,mat,
+                                           n,wo,choose,u,v,integrator,useBvh,errors);
+        }
+        PtBsdfSample next=pt_bsdf_sample(mat,n,hit.meta.z!=0u,wo,pt_sample1d(pixel,sample,base+3u,seed),
+                                         pt_sample1d(pixel,sample,base+4u,seed),
+                                         pt_sample1d(pixel,sample,base+5u,seed));
+        if (!next.valid) break;
+        beta*=next.weight;
+        previousPdf=next.pdf;
+        previousDelta=next.delta;
+        previousPosition=hit.position.xyz;
+        etaScale*=next.etaScale;
+        if (!all(isfinite(beta)) || !isfinite(etaScale)) {
+            pt_geometry_error(errors,2);
+            return false;
+        }
+        if (bounce>=3u) {
+            float survival=clamp(pt_max_component(beta) * etaScale,0.05f,0.95f);
+            if (pt_sample1d(pixel,sample,base+6u,seed)>=survival) break;
+            beta/=survival;
+        }
+        ray=pt_spawn_ray(hit,next.wi);
+        if (!all(isfinite(beta)) || !all(isfinite(ray.origin.xyz)) || !all(isfinite(ray.direction.xyz))) {
+            pt_geometry_error(errors,2);
+            return false;
+        }
+    }
+    if (!all(isfinite(radiance))) { pt_geometry_error(errors,2); return false; }
+    return true;
+}
+
+// Fixed rays call the production integrator without pixel jitter or Film accumulation.
+kernel void pt_fixed_paths(constant PtSceneInfo &info [[buffer(0)]],
+                           device const PtPrimitive *primitives [[buffer(1)]],
+                           device const PtNode *nodes [[buffer(2)]], device const uint *indices [[buffer(3)]],
+                           device const PtMaterial *materials [[buffer(4)]], device const PtLight *lights [[buffer(5)]],
+                           device const PtRay *rays [[buffer(6)]], constant uint4 *params [[buffer(7)]],
+                           device float4 *values [[buffer(8)]], device atomic_uint *errors [[buffer(9)]],
+                           uint i [[thread_position_in_grid]]) {
+    if (i>=params[0].x) return;
+    if (params[0].w>256u || params[1].z>5u || i>0xffffffffu-params[0].z) {
+        pt_geometry_error(errors,0); values[i]=float4(0); return;
+    }
+    PtRay ray=rays[i];
+    ulong seed=(ulong(params[1].y)<<32u)|params[1].x;
+    float3 value;
+    bool valid=pt_path_radiance(info,primitives,nodes,indices,materials,lights,ray,params[0].y,
+                                params[0].z+i,seed,params[0].w,params[1].z,params[1].w!=0u,value,errors);
+    values[i]=float4(value,float(valid));
+}

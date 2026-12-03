@@ -1,0 +1,101 @@
+Metal GPU capture inspection
+Inspection uses bundle bytes and the supplied runtime sidecar. Xcode replay was not performed.
+
+Document
+Trace field | Observed value
+Bundle | gallery.gputrace
+Capture UUID (metadata plist) | 3F6E9FD2-0F11-468C-BEEA-8BCB52A23235
+Captured frames (metadata plist) | 1
+Regular files / bytes | 16 / 1,198,852
+Runtime source SHA | af3b194aa10ba14994135c72d30778ac1cc18ac4
+Runtime device, scene | Apple M5 Pro · gallery
+Runtime grid × threads per group | [12, 16, 1] × [16, 8, 1]
+Runtime sample interval | [0, 4)
+Input sidecar SHA-256 | fba85c8679305cfbd30430c3e511f6b55fea250b6359340201ea08ca2c51c8a8
+
+Command labels in capture bytes
+File + byte offset | UTF-8 label
+capture +252 | MT5 path trace → Film display → BGRA readback
+capture +484 | Software BVH path sampling
+capture +1832 | Resolve float HDR and encode display RGB
+capture +2972 | Read completed offscreen display target
+
+Captured texture pixels
+Check | Observed value
+Payload | MTLTexture-23-0-mipmap0-slice0 +256 · row stride 768
+Dimensions / alpha | 192 × 128 · alpha 255 across 24,576 pixels
+BGRA8 payload SHA-256, no row padding | 3183b6cf8dfc2b6322be3ead5c979febb4d3ca883ba882f66b1401fc96622594
+Independent PFM → Reinhard + sRGB at EV 0 | 24,576 pixels × RGB · max |Δ| 0 · mean |Δ| 0.000000 · tolerance 1 code
+Reference PFM SHA-256 | 916e094b23e08b0be871812a441b70c47232cb856810b1403329b21fc66e22bc
+Trace RGB8 (0, 0) | [33, 36, 38]
+Trace RGB8 (96, 64) | [59, 75, 88]
+Trace RGB8 (191, 127) | [93, 108, 118]
+
+Compute bindings reported by runtime
+Slot | Bound resource | Bytes | Label found in capture records
+0 | Scene header and camera | 112 | device-resources-0x872c80000 +800
+1 | Sphere and triangle records | 27456 | device-resources-0x872c80000 +1676
+2 | Packed SAH nodes | 14640 | device-resources-0x872c80000 +2556
+3 | BVH primitive indices | 1716 | device-resources-0x872c80000 +3428
+4 | Scene materials | 480 | device-resources-0x872c80000 +4304
+5 | Rectangle lights | 160 | device-resources-0x872c80000 +5172
+6 | Linear HDR sums | 393216 | device-resources-0x872c80000 +6044
+7 | Per-pixel sample counts | 98304 | device-resources-0x872c80000 +6912
+8 | inline trace parameters | 48 | —
+9 | Path diagnostic counters | 16 | device-resources-0x872c80000 +7788
+
+Function and attachment labels in trace
+UTF-8 label | File + byte offset
+BGRA8Unorm resolved Film | device-resources-0x872c80000 +10060
+Captured display bytes | device-resources-0x872c80000 +8668
+pt_trace_paths | device-resources-0x872c80000 +11908
+pt_film_display | device-resources-0x872c80000 +12756
+
+Fragment reflection from live display pipeline
+Slot | Argument | Used
+0 | sums | True
+1 | counts | True
+2 | size | True
+3 | exposure | True
+
+Standalone zero-filled buffers
+Bundle entry | Bytes | Contents
+MTLBuffer-15-0 | 393216 | all bytes zero
+MTLBuffer-24-0 | 98304 | all bytes zero
+
+Compressed streams and compiler records
+Evidence | Value
+Complete zlib streams | 26 · 134,818 decoded bytes
+store0 +4209 · decoded bytes contain | Apple M5 Pro
+store0 +4355 · decoded bytes contain | PathTraceLab fullscreen Film display
+store0 +6951 · 48 decoded bytes | Matches application trace parameter layout · [192, 128, 0, 4] [73, 0, 6, 2] [2, 0, 0, 0]
+store0 +9896 · decoded bytes contain | Apple M5 Pro
+store0 +11835 · decoded bytes contain | Apple M5 Pro
+store0 +13774 · decoded bytes contain | Apple M5 Pro
+3D8207FB8411AFF · compiler archive · Device load instruction count | 87
+3D8207FB8411AFF · compiler archive · Instruction count | 15783
+3D8207FB8411AFF · compiler archive · Spilled bytes | 512
+3D8207FB8411AFF · compiler archive · Temporary register count | 126
+
+Bundle inventory
+Regular file | Bytes | SHA-256
+2E768606EA58A800 | 130527 | c8ca9eeb53664eb8cc60b5870b842de1832e1f7a59ad9424f1a9218159bd153a
+3D8207FB8411AFF | 358507 | 5f566b47f4b52d9eeb49121372874a8551a2730f812022e95c452dffb931a67a
+MTLBuffer-10-0 | 32768 | 4ddbb3bee9faed7d4943ccf262ff4236a59f9275d761fe765167844dd9bc18d5
+MTLBuffer-15-0 | 393216 | a6619f482fee91a315f76cdcd8705d39b6ce11077c435ccc696142e130c27762
+MTLBuffer-24-0 | 98304 | 3a3ed164e42500a1c5b2d0093f0a813d27dc50d038f330cc100a7e70ece2e6e4
+MTLTexture-23-0-mipmap0-slice0 | 114688 | 81b610fcaf77baa4a2331cfc4b2e51b6fa3716270fc5a1c18028d07ae9440db7
+capture | 3488 | b7bb0e4fab064fe0ed652962e6e527f8a74317e97b71ac030423baaa47fd41cf
+delta-device-resources-0x872c80000 | 344 | 409c319a6840c461396f352a3b603a68634801590a841ba681a70543bf7c8079
+device-resources-0x872c80000 | 25424 | bb84c727ac6560ea5d444d4121509a1a3801dce2055ebcc452211f7498eb760f
+index | 14090 | 14348357c8e50465067f797e9ecf2e030902ae378eef18fd2aa9c31b0da6379f
+metadata | 1143 | d417c9bf13891e18dfd54805dd03b0187a93c56e290e167cb6ede1135c5195a9
+startup-0-platform | 164 | 87d65316edc05bef4a5953b469626170b69c14a8a4bd98de50398d287eaefeff
+startup-1-platform | 8 | 307bca216804762e9741cc4d56a78333351e51a2b9ba29b1b623c5c07df79550
+store0 | 15045 | 727ac24d5d53e7bd8916dc2d6da8952f0ad59336144bf9df944f3b75965ca4c6
+unsorted-capture | 3540 | 04ce15a7b4a1e05febf6c4db3ed44d69f493bcd418c1fda9dcb23c45fab47eae
+unused-device-resources-0x872c80000 | 7596 | 37f4eafa953a381640e902101aaac22ab56393efaa5b4f476ed5cd0c49559f72
+
+Symbolic links
+Bundle entry | Link target (not followed)
+MTLBuffer-16-0 | MTLBuffer-24-0

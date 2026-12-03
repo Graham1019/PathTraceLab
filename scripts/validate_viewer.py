@@ -3,7 +3,7 @@
 import argparse
 import binascii
 import json
-import os
+import math
 from pathlib import Path
 import struct
 import subprocess
@@ -39,21 +39,21 @@ def run(executable, directory, timeout):
     command = [str(executable.resolve()), "--self-test", str(directory.resolve())]
     if sys.platform != "darwin":
         subprocess.run(command, check=True, timeout=120)
-        return
-    import fcntl
-    lock = Path.home() / "Library/Caches/GrahamGraphicsLab/gpu-validation.lock"
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    with os.fdopen(os.open(lock, os.O_RDWR | os.O_CREAT, 0o600), "rb+") as owner:
-        deadline = time.monotonic() + timeout
-        while True:
-            try:
-                fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(f"shared GPU validation lock is busy: {lock}")
-                time.sleep(0.25)
-        subprocess.run(command, check=True, timeout=120, pass_fds=(owner.fileno(),))
+        return 0
+
+    if __package__:
+        from . import with_lab_lock
+    else:
+        import with_lab_lock
+    deadline = time.monotonic() + timeout
+    while True:
+        status = with_lab_lock.run("gpu", command, timeout=120)
+        if status != with_lab_lock.BUSY:
+            return status
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return status
+        time.sleep(min(0.25, remaining))
 
 
 def main():
@@ -62,12 +62,16 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("--lock-timeout", default=60., type=float)
     args = parser.parse_args()
+    if not math.isfinite(args.lock_timeout) or args.lock_timeout < 0:
+        parser.error("--lock-timeout must be finite and nonnegative")
     args.directory.mkdir(parents=True, exist_ok=True)
-    run(args.viewer, args.directory, args.lock_timeout)
+    status = run(args.viewer, args.directory, args.lock_timeout)
+    if status:
+        return status
     for ppm in args.directory.glob("*-framebuffer.ppm"):
         encode_framebuffer(ppm)
     print(json.loads((args.directory / "pixel-check.json").read_text()))
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

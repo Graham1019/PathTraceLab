@@ -1,0 +1,106 @@
+// Kahan's high word is the rounded total. Carry its rounding error forward
+// through every sample and command-buffer boundary (strict MSL math).
+inline void pt_film_add(thread float3 &high, thread float3 &correction, float3 sample) {
+    float3 adjusted = sample - correction;
+    float3 next = high + adjusted;
+    correction = (next - high) - adjusted;
+    high = next;
+}
+
+kernel void pt_trace_paths(constant PtSceneInfo &info [[buffer(0)]],
+                           device const PtPrimitive *primitives [[buffer(1)]],
+                           device const PtNode *nodes [[buffer(2)]], device const uint *indices [[buffer(3)]],
+                           device const PtMaterial *materials [[buffer(4)]], device const PtLight *lights [[buffer(5)]],
+                           device PtFilmSum *sums [[buffer(6)]], device uint *counts [[buffer(7)]],
+                           constant uint4 *params [[buffer(8)]], device atomic_uint *errors [[buffer(9)]],
+                           uint2 pixel [[thread_position_in_grid]]) {
+    uint2 size = params[0].xy;
+    if (any(pixel >= size)) return;
+    uint id = pixel.y*size.x + pixel.x;
+    uint first = params[0].z, batch = params[0].w, maxDepth = params[1].z;
+    if (counts[id] != first || batch == 0u || batch > 16u || first > 0xffffffffu - batch) {
+        pt_geometry_error(errors,3);
+        return;
+    }
+    if (maxDepth > 256u || params[1].w > 5u || params[2].x > 2u || params[2].y > 1u) {
+        pt_geometry_error(errors,0);
+        return;
+    }
+    ulong seed = (ulong(params[1].y) << 32u) | ulong(params[1].x);
+    float3 sum = float3(sums[id].high);
+    float3 correction = float3(sums[id].correction);
+    for (uint i=0; i<batch; ++i) {
+        if (params[2].y == 1u) {
+            float2 p = float2(pixel)+0.5f;
+            float blue = ((pixel.x/8u+pixel.y/8u)%2u) ? 0.18f : 0.03125f;
+            pt_film_add(sum,correction,float3(4.0f*p.x/float(size.x),2.0f*p.y/float(size.y),blue));
+            continue;
+        }
+        uint sample = first+i;
+        float2 jitter(pt_sample1d(id,sample,0u,seed),pt_sample1d(id,sample,1u,seed));
+        PtRay primary = pt_camera_ray(info,(float2(pixel)+jitter)/float2(size),float(size.x)/float(size.y));
+        float3 value;
+        if (!pt_path_radiance(info,primitives,nodes,indices,materials,lights,primary,id,sample,seed,maxDepth,params[1].w,
+                              params[2].x != 0u,value,errors)) return;
+        pt_film_add(sum,correction,value);
+    }
+    if (!all(isfinite(sum)) || !all(isfinite(correction))) {
+        pt_geometry_error(errors,2);
+        return;
+    }
+    // One invocation owns this pixel. Publish sum and count at the same sample boundary.
+    sums[id].high = packed_float3(sum);
+    sums[id].correction = packed_float3(correction);
+    counts[id] = first+batch;
+}
+
+inline float3 pt_display_rgb(float3 linear, float exposure) {
+    linear = max(linear,float3(0.0f));
+    float3 mapped = linear/(linear+exp2(-exposure));
+    return select(1.055f*pow(mapped,float3(1.0f/2.4f))-0.055f,12.92f*mapped,mapped<=0.0031308f);
+}
+
+// The target is BGRA8Unorm (no hardware sRGB OETF). The transform applies only here.
+fragment float4 pt_film_display(Raster in [[stage_in]], device const PtFilmSum *sums [[buffer(0)]],
+                                device const uint *counts [[buffer(1)]], constant uint2 &size [[buffer(2)]],
+                                constant float &exposure [[buffer(3)]]) {
+    uint2 pixel = min(uint2(in.position.xy),size-1u);
+    uint id = pixel.y*size.x + pixel.x, count = counts[id];
+    float3 mean = count ? float3(sums[id].high)/float(count) : float3(0.0f);
+    return float4(pt_display_rgb(mean,exposure),1.0f);
+}
+
+// Diagnostic kernel. Each method sees the same nonnegative RGB stream. Chunk
+// boundaries persist both words exactly as the production Film does.
+template <uint Method>
+inline void pt_accumulation_trial(thread float3 &high, thread float3 &correction, uint first, uint end) {
+    for (uint i = first; i < end; ++i) {
+        float3 sample(0.68f, (i % 1024u == 0u) ? 65536.0f : 0x1p-8f,
+                      i == 0u ? 0x1p24f : 0.5f);
+        if (Method == 0u) {
+            high += sample;
+        } else if (Method == 1u) {
+            pt_film_add(high,correction,sample);
+        } else {
+            float3 next = high + sample;
+            // Absolute magnitudes equal the values for these radiance samples.
+            correction += select((sample-next)+high,(high-next)+sample,high>=sample);
+            high = next;
+        }
+    }
+}
+
+kernel void pt_accumulation_probe(device PtFilmSum *states [[buffer(0)]],
+                                  device uint *counts [[buffer(1)]],
+                                  constant uint4 &params [[buffer(2)]],
+                                  uint id [[thread_position_in_grid]]) {
+    uint method = params.z, first = params.x, end = params.y;
+    if (id != 0u || method >= 3u || counts[method] != first || end <= first) return;
+    float3 high(states[method].high), correction(states[method].correction);
+    if (method == 0u) pt_accumulation_trial<0>(high,correction,first,end);
+    else if (method == 1u) pt_accumulation_trial<1>(high,correction,first,end);
+    else pt_accumulation_trial<2>(high,correction,first,end);
+    states[method].high = packed_float3(high);
+    states[method].correction = packed_float3(correction);
+    counts[method] = end;
+}
