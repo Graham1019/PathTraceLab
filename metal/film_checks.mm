@@ -138,6 +138,86 @@ NSDictionary* analytic(const Context& ctx,const char* label,const Scene& scene,i
              @"actual_last_pixel":rgb(snap.film.mean(s.width-1,s.height-1)),@"max_channel_error":@(worst)};
 }
 
+NSDictionary* accumulation_precision(const Context& ctx) {
+    const auto pipeline = compute_pipeline(ctx, @"pt_accumulation_probe");
+    // Three independent methods and one untouched tail record test the packed ABI.
+    constexpr uint32_t methods = 3;
+    std::array<PtFilmSum, methods + 1> states{};
+    std::array<uint32_t, methods + 1> counts{};
+    std::memset(&states.back(), 0x5a, sizeof(PtFilmSum));
+    counts.back() = 0xdecafbad;
+    const auto guard = states.back();
+    auto sums = [ctx.device newBufferWithBytes:states.data() length:sizeof(states) options:MTLResourceStorageModeShared];
+    auto nsamples = [ctx.device newBufferWithBytes:counts.data() length:sizeof(counts) options:MTLResourceStorageModeShared];
+    check(sums && nsamples, "accumulation probe buffer allocation failed");
+    NSArray<NSString*>* names = @[@"plain_float32", @"production_kahan", @"neumaier"];
+    std::array<double, methods> gpu_ms{};
+    std::array<bool, methods> has_timing{true,true,true};
+    auto rows = [NSMutableArray array];
+    uint32_t first = 0;
+    // Bound each command's duration, including on hosted/virtual devices.
+    constexpr uint32_t chunk = 250000;
+    for (const uint32_t target : {1u, 7u, 4097u, 1000000u, 10000000u}) {
+        while (first < target) {
+            const auto end = std::min(first + chunk, target);
+            for (uint32_t method = 0; method < methods; ++method) {
+                @autoreleasepool {
+                    auto cb = [ctx.queue commandBuffer];
+                    auto encoder = [cb computeCommandEncoder];
+                    check(encoder != nil, "accumulation probe command encoder unavailable");
+                    const PtU4 params{first, end, method, 0};
+                    [encoder setComputePipelineState:pipeline];
+                    [encoder setBuffer:sums offset:0 atIndex:0];
+                    [encoder setBuffer:nsamples offset:0 atIndex:1];
+                    [encoder setBytes:&params length:sizeof(params) atIndex:2];
+                    [encoder dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(4,1,1)];
+                    [encoder endEncoding];
+                    [cb commit];
+                    [cb waitUntilCompleted];
+                    check(cb.status == MTLCommandBufferStatusCompleted,
+                          cb.error.localizedDescription.UTF8String ?: "accumulation probe command failed");
+                    if (cb.GPUStartTime > 0 && cb.GPUEndTime > cb.GPUStartTime)
+                        gpu_ms[method] += (cb.GPUEndTime - cb.GPUStartTime) * 1000;
+                    else
+                        has_timing[method] = false;
+                }
+            }
+            first = end;
+        }
+        std::memcpy(states.data(), sums.contents, sizeof(states));
+        std::memcpy(counts.data(), nsamples.contents, sizeof(counts));
+        check(std::memcmp(&states.back(), &guard, sizeof(guard)) == 0 && counts.back() == 0xdecafbad,
+              "accumulation probe tail guard changed");
+        // Exact multiplicities, independent binary64 arithmetic; the constant's
+        // binary32 representation is the sample actually sent through the GPU.
+        const double n = target, flashes = (target + 1023u) / 1024u;
+        const Vec3 reference{double(0.68f), (flashes * 65536.0 + (n-flashes) / 256.0) / n,
+                             (16777216.0 + (n-1.0) * 0.5) / n};
+        for (uint32_t method = 0; method < methods; ++method) {
+            check(counts[method] == target, "accumulation probe GPU count mismatch");
+            const auto& state = states[method];
+            Vec3 total{state.high.x, state.high.y, state.high.z};
+            if (method == 2) total = total + Vec3{state.correction.x, state.correction.y, state.correction.z};
+            const auto mean = total / n;
+            const Vec3 error{(mean.x-reference.x)/reference.x, (mean.y-reference.y)/reference.y,
+                             (mean.z-reference.z)/reference.z};
+            check(finite(error), "accumulation probe produced a nonfinite mean");
+            if (method == 1)
+                check(std::max({std::abs(error.x),std::abs(error.y),std::abs(error.z)}) <= 1e-6 &&
+                      std::abs(mean.x-0.68)/0.68 <= 1e-5,
+                      "production Kahan mean differs from independent reference at " + std::to_string(target) + " spp");
+            if (method == 0 && target == 10000000)
+                check(error.x < -0.05, "GPU plain float32 negative control did not reproduce the high-spp bias");
+            [rows addObject:@{@"method":names[method], @"spp":@(counts[method]), @"reference_mean":rgb(reference),
+                @"gpu_mean":rgb(mean), @"relative_error":rgb(error), @"constant_decimal_relative_error":@((mean.x-0.68)/0.68),
+                @"cumulative_gpu_command_ms":has_timing[method] ? (id)@(gpu_ms[method]) : (id)NSNull.null}];
+        }
+    }
+    return @{@"rows":rows, @"accumulator_bytes_per_pixel":@(sizeof(PtFilmSum)),
+             @"film_bytes_per_pixel_including_count":@(PathFilm::bytes_per_pixel),
+             @"diagnostic_counter_bytes":@(4*sizeof(uint32_t)), @"max_samples_per_probe_command":@(chunk)};
+}
+
 NSDictionary* batching(const Context& ctx) {
     const auto scene=makeScene("cornell");
     const auto s=settings(23,17,5,7);
@@ -148,17 +228,18 @@ NSDictionary* batching(const Context& ctx) {
     for (const auto* variant:{&one,&uneven,&repeat})
         check(variant->raw_sums.size()==length && variant->raw_counts.size()==length,"raw Film extent wrong");
     for (size_t i=0;i<length;++i) {
-        const PtF4& sum=one.raw_sums[i];
+        const PtFilmSum& sum=one.raw_sums[i];
         check(std::memcmp(&sum,&uneven.raw_sums[i],sizeof(sum))==0 &&
               std::memcmp(&sum,&repeat.raw_sums[i],sizeof(sum))==0 && one.raw_counts[i]==7 &&
               uneven.raw_counts[i]==7 && repeat.raw_counts[i]==7,
               "batch/repeat float sum or count mismatch at pixel "+std::to_string(i));
-        if (sum.x>0 || sum.y>0 || sum.z>0) ++nonzero; else ++dark;
+        if (sum.high.x>0 || sum.high.y>0 || sum.high.z>0) ++nonzero; else ++dark;
     }
     check(nonzero>1 && dark>1,"Cornell batch test lacks both sampled light and dark pixels");
     return @{@"size":@[@(s.width),@(s.height)],@"seed":@(s.seed),@"spp":@7,
              @"one_range":@[@0,@7],@"uneven_ranges":@[@[@0,@1],@[@1,@3],@[@3,@7]],
-             @"repeat_same_seed":@YES,@"identical_raw_pixels":@(length),@"lit_pixels":@(nonzero),
+             @"repeat_same_seed":@YES,@"compared_sum_and_correction_bytes_per_pixel":@(sizeof(PtFilmSum)),
+             @"identical_raw_pixels":@(length),@"lit_pixels":@(nonzero),
              @"dark_pixels":@(dark),@"last_pixel_raw_count":@(one.raw_counts.back())};
 }
 
@@ -219,6 +300,7 @@ int film_checks(const pt::metal::Context& ctx) {
     int status=0;
     try {
         report[@"rng_vectors"]=rng_check(ctx);
+        report[@"accumulation_precision"]=accumulation_precision(ctx);
         auto s=matte_plane();
         [cases addObject:analytic(ctx,"Lambert times constant environment",s,1,{0.5,1.5,3})];
         s.materials[0].color={};

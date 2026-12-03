@@ -17,6 +17,6 @@ struct InteractionActions {
 NSPanel* make_controls(NSWindow* owner, const RenderSettings&, double exposure, InteractionActions);
 void update_controls(NSPanel*, const RenderSettings&, double exposure, bool paused, NSString* status);
 void close_controls(NSPanel*);
-void choose_save_url(NSWindow* owner, std::function<void(NSURL*)> callback);
+void choose_export(NSWindow* owner, std::function<void(const ExportPlan&)> callback);
 
 } // namespace pt::metal

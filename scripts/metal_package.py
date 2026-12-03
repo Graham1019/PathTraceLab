@@ -14,7 +14,8 @@ import tempfile
 import zipfile
 
 from expand_msl import LOCAL_INCLUDE
-from package import DOCUMENTS, SCENES, archive_hash, binary_target, sha256, strict_files, zip_file
+from metal_identity import DELIVERED_SOURCES, source_identity
+from package import SCENES, archive_hash, binary_target, sha256, strict_files, zip_file
 
 
 TARGET = "macOS-arm64"
@@ -23,8 +24,7 @@ LOCK = "scripts/with_lab_lock.py"
 LIBRARY = "share/pathtracelab/pt.metallib"
 RECEIPT = "share/pathtracelab/metal-build.json"
 MANIFEST = "manifest.json"
-MEMBERS = DOCUMENTS | BIN | {LOCK, LIBRARY, RECEIPT, "docs/metal-package.md", "docs/metal-viewer.md",
-                              "docs/metal-acceptance.md"}
+MEMBERS = DELIVERED_SOURCES | BIN | {LIBRARY, RECEIPT}
 FUNCTIONS = {"pt_probe", "pt_pattern", "pt_present", "pt_fullscreen", "pt_scene_echo", "pt_geometry_query",
              "pt_first_hit", "pt_trace_paths", "pt_film_display", "pt_bsdf_query", "pt_fixed_paths", "pt_rng_probe"}
 FLAGS = ["-std=macos-metal2.4", "-mmacosx-version-min=15.0", "-fno-fast-math"]
@@ -47,14 +47,15 @@ def member_data(data):
     return {"bytes": len(data), "sha256": sha256(data)}
 
 
-def library_identity(data):
+def library_identity(data, schema=2):
     require(len(data) >= 88 and data[:4] == b"MTLB" and struct.unpack_from("<Q", data, 16)[0] == len(data),
             "invalid metallib magic, length or truncated header")
-    for name in FUNCTIONS:
+    functions = FUNCTIONS | ({"pt_accumulation_probe"} if schema == 2 else set())
+    for name in functions:
         encoded = name.encode("ascii") + b"\0"
         tag = b"NAME" + struct.pack("<H", len(encoded)) + encoded
         require(tag in data, f"metallib lacks entry point {name}")
-    return {**member_data(data), "header_first_16_hex": data[:16].hex(), "required_functions": sorted(FUNCTIONS)}
+    return {**member_data(data), "header_first_16_hex": data[:16].hex(), "required_functions": sorted(functions)}
 
 
 def source_inputs(root):
@@ -83,15 +84,11 @@ def json_bytes(data):
 
 def record_build(lib, receipt, source, cxx, cmake):
     source = source.resolve()
-    head = output(["git", "rev-parse", "HEAD"], source)
+    head, dirty = source_identity(source)
     require(SOURCE_SHA.fullmatch(head), "build requires a Git source identity")
     inputs = source_inputs(source)
-    # Restrict dirtiness to tracked/untracked build inputs. Generated build trees
-    # and local evidence do not participate in the shader or executable.
-    paths = ["CMakeLists.txt", "cmake", "include", "src", "metal"]
-    dirty = output(["git", "status", "--porcelain", "--untracked-files=all", "--", *paths], source)
     receipt_data = {
-        "schema": 1, "source_sha": head, "build_inputs_dirty": bool(dirty), "msl_sources_sha256": inputs,
+        "schema": 2, "source_sha": head, "build_inputs_dirty": bool(dirty), "msl_sources_sha256": inputs,
         "library": library_identity(lib.read_bytes()), "msl_flags": FLAGS,
         "minimum_macos": "15.0", "platform": platform.platform(), "architecture": platform.machine(),
         "xcode": output(["xcodebuild", "-version"]), "sdk": output(["xcrun", "--sdk", "macosx", "--show-sdk-version"]),
@@ -104,6 +101,25 @@ def record_build(lib, receipt, source, cxx, cmake):
         path.write_bytes(json_bytes(receipt_data))
         os.replace(path, receipt)
     return {"receipt": str(receipt), "source_sha": head, "build_inputs_dirty": bool(dirty)}
+
+
+def seal_build(shader_receipt, destination, source, binaries):
+    head, dirty = source_identity(source)
+    receipt = json.loads(shader_receipt.read_bytes())
+    require(receipt["source_sha"] == head, "shader receipt and current HEAD differ")
+    receipt["build_inputs_dirty"] |= dirty
+    receipt["installed_sha256"] = {name: sha256((source / name).read_bytes())
+                                   for name in DELIVERED_SOURCES}
+    for binary in binaries:
+        receipt["installed_sha256"]["bin/" + binary.name] = sha256(binary.read_bytes())
+    destination.write_bytes(json_bytes(receipt))
+
+
+def check_checkout(source, stage, sha):
+    require(source_identity(source) == (sha, False), "packaging requires clean inputs at the requested SHA")
+    for name in DELIVERED_SOURCES:
+        blob = subprocess.check_output(["git", "show", f"{sha}:{name}"], cwd=source)
+        require((stage / name).read_bytes() == blob, f"installed bytes differ from Git: {name}")
 
 
 def version(word):
@@ -146,12 +162,16 @@ def mach_metadata(path):
 
 def metadata(root, sha):
     receipt = json.loads((root / RECEIPT).read_text())
-    require(receipt.get("schema") == 1 and receipt.get("source_sha") == sha
+    schema = receipt.get("schema")
+    require(schema in (1, 2) and receipt.get("source_sha") == sha
             and receipt.get("build_inputs_dirty") is False and receipt.get("architecture") == "arm64"
             and receipt.get("msl_flags") == FLAGS and receipt.get("minimum_macos") == "15.0",
             "shader build receipt SHA, dirty state, target or MSL configuration differs")
-    require(receipt.get("library") == library_identity((root / LIBRARY).read_bytes()),
+    require(receipt.get("library") == library_identity((root / LIBRARY).read_bytes(), schema),
             "metallib does not match the build-time hash and entry points")
+    if schema == 2:
+        expected = {name: sha256((root / name).read_bytes()) for name in BIN | DELIVERED_SOURCES}
+        require(receipt.get("installed_sha256") == expected, "installed bytes differ from build receipt")
     inputs = receipt.get("msl_sources_sha256", {})
     require("metal/pathtrace.metal" in inputs and all(DIGEST.fullmatch(d) for d in inputs.values()),
             "missing shader source hash inventory")
@@ -216,7 +236,12 @@ def create(stage, archive, sha):
     require(stage != archive.resolve() and stage not in archive.resolve().parents, "archive must be outside staging")
     require(not os.path.lexists(archive), f"archive already exists: {archive}")
     strict_files(stage, MEMBERS)
+    source = Path(__file__).resolve().parents[1]
+    check_checkout(source, stage, sha)
     details = metadata(stage, sha)
+    require(details["build"]["schema"] == 2, "new archives require a sealed build receipt")
+    require(details["build"]["msl_sources_sha256"] == source_inputs(source),
+            "compiled shader inputs differ from checkout")
     require(checked_versions(stage, sha), "create on macOS arm64 so every executable can verify its Release identity")
     archive.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=archive.parent) as tmp:
@@ -272,6 +297,11 @@ def main():
     rec.add_argument("--source", required=True, type=Path)
     rec.add_argument("--cxx", default="clang++")
     rec.add_argument("--cmake", default="cmake")
+    seal = sub.add_parser("seal-build")
+    seal.add_argument("shader_receipt", type=Path)
+    seal.add_argument("destination", type=Path)
+    seal.add_argument("source", type=Path)
+    seal.add_argument("binaries", type=Path, nargs="+")
     writer = sub.add_parser("create")
     writer.add_argument("stage", type=Path)
     reader = sub.add_parser("verify")
@@ -281,6 +311,9 @@ def main():
     reader.add_argument("destination", type=Path)
     reader.add_argument("--archive-sha256")
     args = parser.parse_args()
+    if args.command == "seal-build":
+        seal_build(args.shader_receipt, args.destination, args.source, args.binaries)
+        return
     if args.command == "record-build":
         result = record_build(args.library, args.receipt, args.source, args.cxx, args.cmake)
     else:

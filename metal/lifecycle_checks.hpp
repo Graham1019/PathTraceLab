@@ -14,7 +14,7 @@ struct LifecycleState {
     int width{}, height{};
     RenderSettings settings;
     double exposure{};
-    bool paused{}, inflight_gpu_completed{};
+    bool paused{}, inflight_gpu_completed{}, drawable_suspended{};
 };
 
 class LifecycleChecks {
@@ -22,6 +22,8 @@ public:
     explicit LifecycleChecks(std::filesystem::path dir);
     ~LifecycleChecks();
     bool hold_receipts() const;
+    bool take_allocation_failure();
+    const char* save_name() const;
     void tick(NSWindow*, MTKView*, NSPanel*, const LifecycleState&);
     void finish(const LifecycleState& after_drain);
 private:

@@ -29,6 +29,7 @@ jobs:
           ctest --test-dir build/mac-metal-debug --output-on-failure
       - run: cmake --preset mac-metal-release
       - run: cmake --build --preset mac-metal-release --parallel 3
+      - run: ctest --test-dir build/mac-metal-release --output-on-failure
       - run: cmake --install build/mac-metal-release --prefix stage
       - name: Verify relocated CLI, viewer and metallib
         run: |

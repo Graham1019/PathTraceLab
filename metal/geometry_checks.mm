@@ -25,6 +25,7 @@ struct Query {
     Ray ray;
     float nearT = 0, farT = 100;
     std::optional<int> originalId, packedId;
+    std::optional<double> analyticT;
 };
 
 struct Fixture {
@@ -91,7 +92,26 @@ std::vector<Fixture> make_fixtures() {
         const float hi = i % 3 == 0 ? float(3 + 7 * sample1D(i, 0, 2, 73401)) : 100.f;
         corpus.queries.push_back({"camera_" + std::to_string(i), ray, 0, hi, {}, {}});
     }
-    return {std::move(empty), std::move(named), std::move(quantized), std::move(corpus)};
+    std::vector<Fixture> fixtures{std::move(empty), std::move(named), std::move(quantized), std::move(corpus)};
+    for (double radius : {0x1p-10, 1.0, 0x1p10}) {
+        Fixture f = fixture("tangent_r" + std::to_string(radius));
+        f.scene.primitives.push_back(Primitive::sphere({}, radius, 0));
+        auto chord = [&](const char* label, double x, float lo, float hi, int id,
+                         std::optional<double> t = {}) {
+            f.queries.push_back({label, {{x*radius,0,radius},{0,0,-radius}}, lo, hi, id, id, t});
+        };
+        chord("interior", 1, 0, 2, 0, 1);
+        chord("lower", 1, 1, 2, -1);
+        chord("upper", 1, 0, 1, -1);
+        chord("outside", 1, 2, 3, -1);
+        constexpr double x = 1 - 0x1p-10;
+        const double dz = std::sqrt((1-x)*(1+x));
+        chord("near_tangent_entry", x, 0, 1, 0, 1-dz);
+        chord("near_tangent_exit", x, 1, 2, 0, 1+dz);
+        chord("near_miss", 1 + 0x1p-10, 0, 2, -1);
+        fixtures.push_back(std::move(f));
+    }
+    return fixtures;
 }
 
 Vec3 xyz(PtF4 v) { return {v.x, v.y, v.z}; }
@@ -359,6 +379,12 @@ NSDictionary* check_fixture(const Context& ctx, const Fixture& f, id<MTLComputeP
         if (quant.closest) ++found;
         if (original.id()!=quant.id()) ++changed;
         for (const auto& mode : {std::pair{"brute",&brute},std::pair{"sah",&sah}}) {
+            if (q.analyticT) {
+                const double t = *q.analyticT;
+                const double gpuT = mode.second->hits[i].normalT.w;
+                demand(std::abs(original.h.t-t) < 1e-12 && (t == 1 ? gpuT == t : std::abs(gpuT-t) < 1e-6),
+                       label + " disagrees with analytic chord");
+            }
             check_hit(quant, mode.second->hits[i], packedError, label + "/packed/" + mode.first);
             if (f.name != "quantization")
                 check_hit(original, mode.second->hits[i], originalError, label + "/original/" + mode.first);

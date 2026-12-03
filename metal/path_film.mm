@@ -78,6 +78,11 @@ NSDictionary* PathFilm::capture_state() const {
 PathFilm::PathFilm(const Context& context, const Scene& scene, const RenderSettings& settings, std::uint64_t generation)
     : context_(context), settings_(settings), generation_(generation) {
     const auto pixels = Film::checkedSize(width(), height());
+    // Every valid Film must be exportable through its single staging buffer.
+    const auto limit = context_.device.maxBufferLength;
+    constexpr std::size_t counters = 4 * sizeof(U32);
+    if (limit < counters || pixels > (limit - counters) / bytes_per_pixel)
+        throw std::length_error("GPU Film snapshot exceeds device maximum buffer length");
     if (settings.maxDepth < 0 || settings.maxDepth > 256)
         throw std::invalid_argument("Metal maximum scattering depth must be in [0,256]");
     auto start = Clock::now();
@@ -91,7 +96,7 @@ PathFilm::PathFilm(const Context& context, const Scene& scene, const RenderSetti
     scene_ = upload_scene(context_, packed);
     setup_.upload_ms = milliseconds(start);
     start = Clock::now();
-    sums_ = allocate(context_.device, pixels * sizeof(PtF4), MTLResourceStorageModePrivate, @"Linear HDR sums");
+    sums_ = allocate(context_.device, pixels * sizeof(PtFilmSum), MTLResourceStorageModePrivate, @"Compensated linear HDR sums");
     counts_ = allocate(context_.device, pixels * sizeof(U32), MTLResourceStorageModePrivate, @"Per-pixel sample counts");
     errors_ = allocate(context_.device, 4 * sizeof(U32), MTLResourceStorageModePrivate, @"Path diagnostic counters");
     setup_.allocation_ms = milliseconds(start);
@@ -140,6 +145,13 @@ void PathFilm::encode_trace(id<MTLCommandBuffer> command, U32 first_sample, U32 
     [encoder endEncoding];
     submitted_ = first_sample + batch;
     last_trace_ = command;
+}
+
+void PathFilm::discard_uncommitted_trace(id<MTLCommandBuffer> command, U32 first_sample) {
+    if (command && command==last_trace_ && command.status<MTLCommandBufferStatusCommitted) {
+        submitted_=first_sample;
+        last_trace_=nil;
+    }
 }
 
 TraceTiming PathFilm::run_batch(U32 batch) {
@@ -208,7 +220,7 @@ PathSnapshot PathFilm::snapshot(bool keep_raw) {
         if (result.errors[i] != 0)
             throw std::runtime_error("GPU path diagnostic counter " + std::to_string(i) + " = " + std::to_string(result.errors[i]));
     if (keep_raw) {
-        result.raw_sums.resize(sum_bytes / sizeof(PtF4));
+        result.raw_sums.resize(sum_bytes / sizeof(PtFilmSum));
         result.raw_counts.resize(count_bytes / sizeof(U32));
         std::memcpy(result.raw_sums.data(), bytes, sum_bytes);
         std::memcpy(result.raw_counts.data(), bytes + sum_bytes, count_bytes);
@@ -216,14 +228,14 @@ PathSnapshot PathFilm::snapshot(bool keep_raw) {
     for (int y = 0; y < height(); ++y) {
         for (int x = 0; x < width(); ++x) {
             const auto i = static_cast<std::size_t>(y) * width() + x;
-            PtF4 sum;
+            PtFilmSum sum;
             U32 count;
             std::memcpy(&sum, bytes + i * sizeof(sum), sizeof(sum));
             std::memcpy(&count, bytes + sum_bytes + i * sizeof(count), sizeof(count));
             if (count != submitted_)
                 throw std::runtime_error("GPU Film pixel " + std::to_string(i) + " has count " +
                     std::to_string(count) + ", expected " + std::to_string(submitted_));
-            const Vec3 linear_sum{sum.x, sum.y, sum.z};
+            const Vec3 linear_sum{sum.high.x, sum.high.y, sum.high.z};
             if (!finite(linear_sum))
                 throw std::runtime_error("nonfinite GPU Film pixel " + std::to_string(i));
             if (count) result.film.add(x, y, linear_sum / count);

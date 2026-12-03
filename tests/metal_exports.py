@@ -71,6 +71,17 @@ def main():
             actual=png_pixels(output,w,h)
             check(max(abs(a-b) for a,b in zip(actual,expected)) <= 1,"PFM/PNG display transform or row order")
             payloads.append(pfm)
+        # Reuse the final command's scene with exactly one pre-existing sidecar.
+        isolated=root/"sidecar.png"
+        sidecar=isolated.with_suffix(".json")
+        sidecar.write_bytes(b"existing JSON owner bytes\x00")
+        cmd[cmd.index("--output")+1]=str(isolated)
+        denied=subprocess.run(cmd,cwd=root,capture_output=True)
+        check(denied.returncode!=0 and sidecar.name.encode() in denied.stderr,"Metal CLI overwrite policy")
+        check(sidecar.read_bytes()==b"existing JSON owner bytes\x00" and not isolated.exists()
+              and not isolated.with_suffix(".pfm").exists(),"refusing overwrite modified files")
+        subprocess.run(cmd+["--overwrite"],cwd=root,check=True,stdout=subprocess.DEVNULL)
+        check(json.loads(sidecar.read_bytes())["backend"]=="metal","authorized overwrite")
     check(payloads[0]==payloads[1]==payloads[2],"batching/repeated seed changed linear pixels")
     print(json.dumps({"backend":"metal","source_sha":sha,"width":w,"height":h,"spp":spp,
                       "batches":[1,7,7],"linear_payload_sha256":hashlib.sha256(payloads[0]).hexdigest(),"ok":True}))

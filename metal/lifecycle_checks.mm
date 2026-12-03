@@ -1,4 +1,5 @@
 #include "lifecycle_checks.hpp"
+#include "path_film.hpp"
 #include "pt_version.hpp"
 #include <zlib.h>
 #include <algorithm>
@@ -150,8 +151,8 @@ std::vector<std::uint8_t> png_rows(const fs::path& path, int w, int h) {
     return raw;
 }
 
-NSDictionary* verify_saved(const fs::path& dir, const State& ticket) {
-    NSData* data = [NSData dataWithContentsOfURL:url(dir / "lifecycle-save.json")];
+NSDictionary* verify_saved(const fs::path& dir, const State& ticket, const std::string& stem) {
+    NSData* data = [NSData dataWithContentsOfURL:url(dir / (stem+".json"))];
     check(data != nil, "missing save metadata");
     NSDictionary* j = [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr];
     check([j isKindOfClass:NSDictionary.class], "saved JSON type");
@@ -160,7 +161,7 @@ NSDictionary* verify_saved(const fs::path& dir, const State& ticket) {
         @"sample_first":@0, @"sample_end":@(ticket.inflight_spp),
         @"width":@(ticket.width), @"height":@(ticket.height), @"seed":@(ticket.settings.seed),
         @"path_samples":@(std::uint64_t(ticket.width) * ticket.height * ticket.inflight_spp),
-        @"nonfinite_count":@0, @"accumulation":@"float32-linear-rgb"};
+        @"nonfinite_count":@0, @"accumulation":@"float32-linear-rgb", @"summation":@"kahan"};
     for (NSString* key in expected)
         check([j[key] isEqual:expected[key]], std::string("save identity ") + key.UTF8String);
     auto parameter = [&](NSString* key, double value) {
@@ -172,8 +173,8 @@ NSDictionary* verify_saved(const fs::path& dir, const State& ticket) {
     parameter(@"gallery_roughness", ticket.settings.galleryRoughness);
     parameter(@"display_exposure_ev", ticket.exposure);
     const int w = ticket.width, h = ticket.height;
-    const auto rgb = png_rows(dir / "lifecycle-save.png", w, h);
-    std::ifstream pfm(dir / "lifecycle-save.pfm", std::ios::binary);
+    const auto rgb = png_rows(dir / (stem+".png"), w, h);
+    std::ifstream pfm(dir / (stem+".pfm"), std::ios::binary);
     std::string magic, dims, scale;
     std::getline(pfm, magic); std::getline(pfm, dims); std::getline(pfm, scale);
     check(magic == "PF" && dims == std::to_string(w)+" "+std::to_string(h) && scale == "-1.0", "saved PFM header");
@@ -196,21 +197,25 @@ NSDictionary* verify_saved(const fs::path& dir, const State& ticket) {
     check(peak > 1 && max_error <= 1, "saved PNG disagrees with independently transformed linear HDR");
     return @{@"generation":@(ticket.inflight_generation), @"spp":@(ticket.inflight_spp),
         @"width":@(w), @"height":@(h), @"peak_hdr":@(peak), @"max_png_code_error":@(max_error),
-        @"png":@"lifecycle-save.png", @"pfm":@"lifecycle-save.pfm", @"metadata":@"lifecycle-save.json"};
+        @"png":ns(stem+".png"), @"pfm":ns(stem+".pfm"), @"metadata":ns(stem+".json")};
 }
 } // namespace
 
 struct LifecycleChecks::Impl {
     enum class Step { Warm, Holding, Latest, Roughness, Pausing, Paused, Resumed, Minimizing,
-                      Hidden, Restored, Resized, Saving, ReadyToClose, Closing };
+                      Hidden, Restored, Resized, Saving, SetOversize, Oversized, SavingRetained,
+                      RestoreSameFilm, AllocationFailed, SavingRecovery, RestoreNewFilm, ReadyToClose, Closing };
     Step step = Step::Warm;
     fs::path dir;
     Clock::time_point start = Clock::now(), since = start;
     State first{}, baseline{}, ticket{};
     std::uint64_t latest_request{}, max_pixels{};
-    bool hold = false;
+    bool hold = false, fail_allocation = false;
+    const char* save_name = "lifecycle-save.png";
     NSMutableArray* events = [NSMutableArray new];
     NSDictionary* saved = nil;
+    NSDictionary* retained_save = nil;
+    NSDictionary* allocation_recovery_save = nil;
     NSDictionary* wheel_event = nil;
     NSMutableArray* mouse_events = [NSMutableArray new];
     std::string failure;
@@ -223,7 +228,7 @@ struct LifecycleChecks::Impl {
             @"inflight_gpu_completed":@(s.inflight_gpu_completed), @"submissions":@(s.submissions),
             @"completions":@(s.completions), @"stale_drops":@(s.stale_drops), @"film_allocations":@(s.film_allocations),
             @"live_films":@(s.live_films), @"inflight":@(s.inflight), @"film_bytes":@(s.film_bytes),
-            @"size":@[@(s.width),@(s.height)], @"paused":@(s.paused), @"exposure":@(s.exposure),
+            @"size":@[@(s.width),@(s.height)], @"drawable_suspended":@(s.drawable_suspended), @"paused":@(s.paused), @"exposure":@(s.exposure),
             @"scene":ns(s.settings.scene), @"estimator":@(int(s.settings.integrator)),
             @"roughness":@(s.settings.galleryRoughness), @"yaw":@(s.settings.yaw), @"pitch":@(s.settings.pitch),
             @"zoom":@(s.settings.zoom)}];
@@ -231,6 +236,8 @@ struct LifecycleChecks::Impl {
     void report(const State& s, bool passed) {
         json_file(dir / "mt4-lifecycle.json", @{@"source_sha":@PT_SHA, @"configuration":@PT_CONFIG, @"backend":@"metal",
             @"passed":@(passed), @"error":ns(failure), @"events":events, @"saved":saved ?: @{},
+            @"programmatic_oversize_pixels":@[@5120,@3456], @"oversize_saved":retained_save ?: @{},
+            @"injected_allocation_failure_saved":allocation_recovery_save ?: @{},
             @"wheel_event":wheel_event ?: @{}, @"mouse_events":mouse_events,
             @"max_inflight":@(s.max_inflight), @"max_live_films":@(s.max_live_films),
             @"max_film_bytes":@(s.max_film_bytes), @"max_observed_pixels":@(max_pixels),
@@ -352,9 +359,71 @@ struct LifecycleChecks::Impl {
             return;
         case Step::Saving:
             if (!fs::is_regular_file(dir/"lifecycle-save.json")) return;
-            saved = verify_saved(dir,ticket);
+            saved = verify_saved(dir,ticket,"lifecycle-save");
             event(@"verified_export_identity_and_linear_pixels",s);
-            step = Step::ReadyToClose;
+            step = Step::SetOversize;
+            return;
+        case Step::SetOversize:
+            if (!published || !active) return;
+            ticket=s;
+            since=now;
+            // A small on-screen window requests 17,694,720 drawable pixels. The
+            // production size gate must fire before acquiring a texture or Film.
+            view.autoResizeDrawable=NO;
+            view.drawableSize=CGSizeMake(5120,3456);
+            step=Step::Oversized;
+            return;
+        case Step::Oversized:
+            if (s.inflight) return;
+            check(s.drawable_suspended && s.request==ticket.request && s.film_generation==ticket.film_generation &&
+                  s.submissions==ticket.submissions && s.spp==ticket.inflight_spp &&
+                  s.film_allocations==ticket.film_allocations && s.width==ticket.width && s.height==ticket.height,
+                  "oversized drawable lost the previous Film, generation or sample boundary");
+            if (now-since<std::chrono::milliseconds(250)) return;
+            event(@"oversized_drawable_retained_film",s);
+            save_name="retained-save.png";
+            click(panel,@"pt.save");
+            step=Step::SavingRetained;
+            return;
+        case Step::SavingRetained:
+            if (!fs::is_regular_file(dir/"retained-save.json")) return;
+            retained_save=verify_saved(dir,ticket,"retained-save");
+            view.drawableSize=CGSizeMake(ticket.width,ticket.height);
+            step=Step::RestoreSameFilm;
+            return;
+        case Step::RestoreSameFilm:
+            if (s.drawable_suspended || !active || !published || s.spp<=ticket.inflight_spp) return;
+            check(s.request==ticket.request && s.film_allocations==ticket.film_allocations,
+                  "returning to previous size discarded the retained accumulation");
+            event(@"same_size_resumed_without_generation_reset",s);
+            ticket=s;
+            fail_allocation=true;
+            view.drawableSize=CGSizeMake(s.width+8,s.height+2);
+            step=Step::AllocationFailed;
+            return;
+        case Step::AllocationFailed:
+            if (!s.drawable_suspended) return;
+            check(!fail_allocation && !s.inflight && !s.live_films && s.request>ticket.request &&
+                  s.film_allocations==ticket.film_allocations && s.submissions==ticket.submissions,
+                  "failed replacement retained private resources or committed extra work");
+            event(@"injected_new_film_allocation_failure",s);
+            save_name="recovery-save.png";
+            click(panel,@"pt.save");
+            step=Step::SavingRecovery;
+            return;
+        case Step::SavingRecovery:
+            if (!fs::is_regular_file(dir/"recovery-save.json")) return;
+            allocation_recovery_save=verify_saved(dir,ticket,"recovery-save");
+            view.drawableSize=CGSizeMake(ticket.width+4,ticket.height+10);
+            step=Step::RestoreNewFilm;
+            return;
+        case Step::RestoreNewFilm:
+            if (!active || !published) return;
+            check(!s.drawable_suspended && s.request>ticket.request && s.film_allocations==ticket.film_allocations+1 &&
+                  s.width==ticket.width+4 && s.height==ticket.height+10,
+                  "valid replacement after allocation failure lost its native dimensions or generation");
+            event(@"valid_new_aspect_ratio_published_after_allocation_failure",s);
+            step=Step::ReadyToClose;
             return;
         case Step::ReadyToClose:
             if (!active || s.inflight_gpu_completed) return;
@@ -372,6 +441,12 @@ struct LifecycleChecks::Impl {
 LifecycleChecks::LifecycleChecks(fs::path dir) : impl_(std::make_unique<Impl>(std::move(dir))) {}
 LifecycleChecks::~LifecycleChecks() = default;
 bool LifecycleChecks::hold_receipts() const { return impl_->hold; }
+const char* LifecycleChecks::save_name() const { return impl_->save_name; }
+bool LifecycleChecks::take_allocation_failure() {
+    bool fail=impl_->fail_allocation;
+    impl_->fail_allocation=false;
+    return fail;
+}
 void LifecycleChecks::tick(NSWindow* window, MTKView* view, NSPanel* panel, const State& s) {
     try { impl_->tick(window,view,panel,s); }
     catch (const std::exception& e) {
@@ -386,7 +461,7 @@ void LifecycleChecks::finish(const State& s) {
         check(impl_->step == Impl::Step::Closing && impl_->saved, "window closed before save/close checks completed");
         check(s.submissions == impl_->baseline.submissions && s.completions == s.submissions &&
               !s.inflight && !s.live_films && !s.film_bytes, "close did not drain owned work and release Film");
-        check(s.max_live_films==1 && s.max_inflight==1 && s.max_film_bytes <= impl_->max_pixels*20+16,
+        check(s.max_live_films==1 && s.max_inflight==1 && s.max_film_bytes <= impl_->max_pixels*PathFilm::bytes_per_pixel+16,
               "peak live Film storage/trace count exceeds observed drawable bound");
         impl_->event(@"closed_drained_released",s);
         impl_->report(s,true);

@@ -152,14 +152,38 @@ void close_controls(NSPanel* p) {
     panel->actions={};
 }
 
-void choose_save_url(NSWindow* owner,std::function<void(NSURL*)> callback) {
+void choose_export(NSWindow* owner,std::function<void(const ExportPlan&)> callback) {
     NSSavePanel* save=[NSSavePanel savePanel];
     save.title=@"Save Film";
     save.nameFieldStringValue=@"render.png";
     save.allowedContentTypes=@[UTTypePNG];
     save.canCreateDirectories=YES;
     [save beginSheetModalForWindow:owner completionHandler:^(NSModalResponse result){
-        if (result==NSModalResponseOK && save.URL) callback(save.URL);
+        if (result!=NSModalResponseOK || !save.URL) return;
+        try {
+            ExportPlan plan(save.URL.fileSystemRepresentation);
+            const auto files=plan.conflicts();
+            if (files.empty()) { callback(plan); return; }
+            NSMutableArray<NSString*>* names=[NSMutableArray array];
+            for (const auto& file : files) {
+                const auto& name=file.native();
+                [names addObject:[NSFileManager.defaultManager stringWithFileSystemRepresentation:name.c_str()
+                                                                                           length:name.size()]];
+            }
+            NSAlert* alert=[[NSAlert alloc] init];
+            alert.messageText=@"Replace existing export files?";
+            alert.informativeText=[names componentsJoinedByString:@"\n"];
+            [alert addButtonWithTitle:@"Cancel"];
+            [alert addButtonWithTitle:@"Replace listed files"];
+            [alert beginSheetModalForWindow:owner completionHandler:^(NSModalResponse reply) {
+                plan.confirmOverwrite(reply==NSAlertSecondButtonReturn,callback);
+            }];
+        } catch (const std::exception& error) {
+            NSAlert* alert=[[NSAlert alloc] init];
+            alert.messageText=@"Cannot prepare export";
+            alert.informativeText=[NSString stringWithUTF8String:error.what()] ?: @"Invalid output path";
+            [alert beginSheetModalForWindow:owner completionHandler:nil];
+        }
     }];
 }
 } // namespace pt::metal

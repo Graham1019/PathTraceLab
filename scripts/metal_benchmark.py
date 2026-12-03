@@ -237,7 +237,8 @@ class Experiment:
                             integrator="mis",accel="sah",max_depth=DEPTH,seed=seed,target_spp=spp,time_ms=budget,
                             yaw=0,pitch=0,zoom=1,gallery_roughness=0.27,display_exposure_ev=0)
             if backend=="metal":
-                expected.update(backend="metal",nonfinite_count=0,accumulation="float32-linear-rgb")
+                expected.update(backend="metal",nonfinite_count=0,accumulation="float32-linear-rgb",
+                                summation="kahan",film_storage_bytes=w*h*28+16)
             else:
                 expected.update(threads=CPU_THREADS)
             for key,value in expected.items():
@@ -419,7 +420,7 @@ def main():
             require(shader is not None,"missing executable-relative metallib")
             shader_mode="offline-metallib"
         summary["shader"]=dict(path=str(shader),sha256=sha(shader),mode=shader_mode,
-                               precision="FP32 sums, MSL 2.4 fast math disabled; CPU double, PFM binary32")
+                               precision="Kahan FP32 RGB sums, MSL 2.4 fast math disabled; CPU double, PFM binary32")
         summary["host"]=dict(platform=platform.platform(),machine=platform.machine(),cpu=optional_command("sysctl","-n","machdep.cpu.brand_string"),
             memory_bytes=optional_command("sysctl","-n","hw.memsize"),cores=optional_command("sysctl","-n","hw.physicalcpu"),
             thermal_info=optional_command("pmset","-g","therm"),metal=exp.thermal("session preflight"))

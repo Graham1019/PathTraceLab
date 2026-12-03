@@ -50,7 +50,7 @@ struct Work {
 };
 
 struct Export {
-    std::filesystem::path path;
+    ExportPlan output;
     RenderSettings settings;
     uint64_t generation;
     uint32_t spp;
@@ -66,6 +66,15 @@ struct Viewer {
     __weak NSWindow *window = nil;
     __weak NSView *cover = nil;
     std::unique_ptr<PathFilm> film;
+    RenderSettings filmSettings;
+    struct RecoveryFrame {
+        RenderSettings settings;
+        std::shared_ptr<const PathSnapshot> snapshot;
+    };
+    std::optional<RecoveryFrame> recovery;
+    std::optional<CGSize> allocationFailedAt;
+    std::string drawableIssue;
+    bool waitingForDrawable=false;
     std::unique_ptr<Work> work;
     std::unique_ptr<LifecycleChecks> lifecycle;
     std::filesystem::path lifecycleDir;
@@ -97,13 +106,29 @@ struct Viewer {
     }
 
     void title(NSWindow *owner) const {
+        const RenderSettings *shown=&settings;
+        auto shownGeneration=request;
+        auto shownSpp=spp;
+        if (!drawableIssue.empty()) {
+            if (film && film->submitted_spp()) {
+                shown=&filmSettings;
+                shownGeneration=generation;
+                // Only report retired samples in the title, even if Save is queued at the next boundary.
+                shownSpp=work ? work->first : film->submitted_spp();
+            } else if (recovery) {
+                shown=&recovery->settings;
+                shownGeneration=recovery->snapshot->generation;
+                shownSpp=recovery->snapshot->spp;
+            }
+        }
         NSString *label = [NSString stringWithFormat:@"PathTraceLab · Metal · %@ · %@ · G%llu · %u spp · %d×%d · nonfinite %u%@",
-            context.device.name, @(settings.scene.c_str()), (unsigned long long)request, spp,
-            settings.width, settings.height, errors[2], paused ? @" · Paused" : @""];
-        owner.title=label;
+            context.device.name, @(shown->scene.c_str()), (unsigned long long)shownGeneration, shownSpp,
+            shown->width, shown->height, errors[2], paused ? @" · Paused" : @""];
+        owner.title=drawableIssue.empty() ? label : [label stringByAppendingFormat:@" · %@",@(drawableIssue.c_str())];
         if (controls) update_controls(controls,settings,exposure,paused,
-            [NSString stringWithFormat:@"%u spp · G%llu%@%@",spp,(unsigned long long)request,
-             message.empty() ? @"" : @" · ",@(message.c_str())]);
+            [NSString stringWithFormat:@"%u spp · G%llu%@%@%@%@",shownSpp,(unsigned long long)shownGeneration,
+             message.empty() ? @"" : @" · ",@(message.c_str()),
+             drawableIssue.empty() ? @"" : @" · ",@(drawableIssue.c_str())]);
     }
 
     void invalidate(const char *reason) {
@@ -115,11 +140,54 @@ struct Viewer {
         title(window);
     }
 
-    void size(CGSize size) {
-        int w=int(std::max(CGFloat(0),size.width)), h=int(std::max(CGFloat(0),size.height));
-        if (!w || !h || (w==settings.width && h==settings.height)) return;
-        settings.width=w; settings.height=h;
-        invalidate("drawable-size");
+    void suspend(const std::string &reason) {
+        if (drawableIssue==reason) return;
+        drawableIssue=reason;
+        displayDirty=true;
+        cover.hidden=NO;
+        log("drawable-suspended",generation);
+        title(window);
+    }
+
+    void allocation_failed(CGSize size,const std::exception &error) {
+        waitingForDrawable=false;
+        allocationFailedAt=size;
+        suspend(std::string("Allocation failed; resize to retry. ")+error.what());
+    }
+
+    bool size(CGSize size) {
+        if (size.width==0 || size.height==0) {
+            waitingForDrawable=false;
+            suspend("Waiting for a nonempty drawable.");
+            return false;
+        }
+        // Mac2 and Apple3+ support 16K 2D textures. Use a conservative 8K cap
+        // on earlier families. Check floating input before conversion or multiplication.
+        const int axis=[context.device supportsFamily:MTLGPUFamilyMac2] ||
+                       [context.device supportsFamily:MTLGPUFamilyApple3] ? 16384 : 8192;
+        if (!std::isfinite(size.width) || !std::isfinite(size.height) ||
+            size.width<1 || size.height<1 || size.width>axis || size.height>axis ||
+            size.width!=std::floor(size.width) || size.height!=std::floor(size.height) ||
+            size.width*size.height>16777216) {
+            waitingForDrawable=false;
+            allocationFailedAt.reset();
+            suspend("Drawable too large or invalid. Resize to resume; Save keeps the last Film.");
+            return false;
+        }
+        if (allocationFailedAt && CGSizeEqualToSize(size,*allocationFailedAt)) return false;
+        allocationFailedAt.reset();
+        if (!waitingForDrawable && !drawableIssue.empty()) {
+            drawableIssue.clear();
+            displayDirty=true;
+            log("drawable-recovered",generation);
+            title(window);
+        }
+        const int w=static_cast<int>(size.width), h=static_cast<int>(size.height);
+        if (w!=settings.width || h!=settings.height) {
+            settings.width=w; settings.height=h;
+            invalidate("drawable-size");
+        }
+        return true;
     }
 
     void togglePause(NSWindow *owner) {
@@ -179,20 +247,37 @@ bool same_size(const PathFilm &film, CGSize size) {
 
 void submit(Viewer &v, MTKView *view) {
     if (v.work || v.reading.valid() || v.closing || !view.window.visible || view.window.miniaturized ||
-        view.drawableSize.width <= 0 || view.drawableSize.height <= 0) return;
+        !v.size(view.drawableSize)) return;
     MTLRenderPassDescriptor *pass=view.currentRenderPassDescriptor;
     id<CAMetalDrawable> drawable=view.currentDrawable;
-    if (!pass || !drawable) return;
-    const NSUInteger w=drawable.texture.width, h=drawable.texture.height;
-    if (!w || !h) return;
-    require(w<=16384 && h<=16384 && w*h<=16777216,"drawable exceeds supported Film dimensions");
-    v.size(CGSizeMake(w,h));
+    if (!pass || !drawable) {
+        v.waitingForDrawable=true;
+        v.suspend("Waiting for a Metal drawable; Save keeps the last Film.");
+        return;
+    }
+    if (v.waitingForDrawable) {
+        v.waitingForDrawable=false;
+        v.size(view.drawableSize);
+    }
+    if (drawable.texture.width!=view.drawableSize.width || drawable.texture.height!=view.drawableSize.height)
+        return; // A drawable from before a resize must never stretch the camera projection.
     if (!v.film || v.generation!=v.request) {
-        // No GPU commands or save readbacks can reference a discarded generation here.
-        v.film.reset();
-        auto scene=makeScene(v.settings.scene,v.settings.galleryRoughness);
-        scene.camera=orbitCamera(scene.camera,v.settings);
-        v.film=std::make_unique<PathFilm>(v.context,scene,v.settings,v.request);
+        // No work or readback owns this Film. Preserve completed pixels across
+        // a resize without ever holding two generations of private GPU buffers.
+        try {
+            if (v.film && v.film->submitted_spp() && !same_size(*v.film,view.drawableSize)) {
+                v.recovery=Viewer::RecoveryFrame{v.filmSettings,std::make_shared<PathSnapshot>(v.film->snapshot())};
+            }
+            v.film.reset();
+            auto scene=makeScene(v.settings.scene,v.settings.galleryRoughness);
+            scene.camera=orbitCamera(scene.camera,v.settings);
+            if (v.lifecycle && v.lifecycle->take_allocation_failure()) throw std::bad_alloc();
+            v.film=std::make_unique<PathFilm>(v.context,scene,v.settings,v.request);
+        } catch (const std::exception &error) {
+            v.allocation_failed(view.drawableSize,error);
+            return;
+        }
+        v.filmSettings=v.settings;
         v.generation=v.request;
         ++v.allocations;
         v.maxLive=std::max(v.maxLive,uint64_t(bool(v.film)));
@@ -209,18 +294,26 @@ void submit(Viewer &v, MTKView *view) {
     work->trace=batch!=0;
     work->exposure=v.exposure;
     work->drawable=drawable;
-    work->command=[v.context.queue commandBuffer];
-    require(work->command != nil,"create trace/display command");
-    work->command.label=@"progressive trace → display → status";
-    if (batch) v.film->encode_trace(work->command,first,batch);
-    auto render = [work->command renderCommandEncoderWithDescriptor:pass];
-    require(render != nil,"create Film display encoder");
-    [render setRenderPipelineState:v.display];
-    v.film->encode_display(render,v.exposure);
-    [render drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [render endEncoding];
-    work->status = v.film->encode_error_status(work->command);
-    if (v.evidence && work->spp == target) capture_drawable(v,*work,drawable);
+    try {
+        work->command=[v.context.queue commandBuffer];
+        require(work->command != nil,"create trace/display command");
+        work->command.label=@"progressive trace → display → status";
+        if (batch) v.film->encode_trace(work->command,first,batch);
+        auto render = [work->command renderCommandEncoderWithDescriptor:pass];
+        require(render != nil,"create Film display encoder");
+        [render setRenderPipelineState:v.display];
+        v.film->encode_display(render,v.exposure);
+        [render drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [render endEncoding];
+        work->status = v.film->encode_error_status(work->command);
+        if (v.evidence && work->spp == target) capture_drawable(v,*work,drawable);
+    } catch (const std::exception &error) {
+        // None of the encoded writes were submitted. Restore the previous sample
+        // boundary so a retained Film remains readable after an encoder allocation failure.
+        v.film->discard_uncommitted_trace(work->command,first);
+        v.allocation_failed(view.drawableSize,error);
+        return;
+    }
     // Present only after completion and the main-thread identity check in poll().
     work->sent = Clock::now();
     [work->command commit];
@@ -289,19 +382,25 @@ void verify_final(Viewer &v, MTKView *view, Work &work) {
     v.passed=true;
 }
 
-void request_export(Viewer &v,const std::filesystem::path &path) {
+void request_export(Viewer &v,const ExportPlan& output) {
     if (v.saving || v.writing.valid()) {
         v.message="Save in progress"; v.title(v.window); return;
     }
-    if (v.paused && (!v.film || v.generation!=v.request || v.film->submitted_spp()==0)) {
-        v.message="No samples to save. Resume sampling first.";
+    const bool suspended=!v.drawableIssue.empty();
+    const bool retainFilm=suspended && v.film && v.film->submitted_spp();
+    const bool retainSnapshot=suspended && !retainFilm && v.recovery.has_value();
+    const bool active=v.film && v.generation==v.request && v.film->submitted_spp();
+    if ((suspended || v.paused) && !active && !retainFilm && !retainSnapshot) {
+        v.message="No samples to save.";
         v.log("save-no-samples",v.request); v.title(v.window); return;
     }
-    uint32_t boundary=1;
-    if (v.film && v.generation==v.request) boundary=std::max(1u,v.film->submitted_spp());
-    v.saving=Export{path,v.settings,v.request,boundary,v.exposure};
-    v.message="Saving G"+std::to_string(v.request)+" at "+std::to_string(boundary)+" spp";
-    v.log("save-request",v.request,0,boundary);
+    const auto &settings=retainSnapshot ? v.recovery->settings : retainFilm ? v.filmSettings : v.settings;
+    const auto generation=retainSnapshot ? v.recovery->snapshot->generation : retainFilm ? v.generation : v.request;
+    const uint32_t boundary=retainSnapshot ? v.recovery->snapshot->spp :
+        (retainFilm || active) ? v.film->submitted_spp() : 1u;
+    v.saving=Export{output,settings,generation,boundary,v.exposure};
+    v.message="Saving G"+std::to_string(generation)+" at "+std::to_string(boundary)+" spp";
+    v.log("save-request",generation,0,boundary);
     v.title(v.window);
 }
 
@@ -309,13 +408,17 @@ void advance_export(Viewer &v,bool drain=false) {
     using namespace std::chrono_literals;
     if (v.writing.valid() && (drain || v.writing.wait_for(0s)==std::future_status::ready)) {
         v.writing.get();
-        v.message="Saved "+v.saving->path.filename().string();
+        v.message="Saved "+v.saving->output.paths()[0].filename().string();
         v.log("save-written",v.saving->generation,0,v.saving->spp);
         v.saving.reset();
         v.title(v.window);
     }
     if (!v.saving || v.writing.valid()) return;
-    if (!v.reading.valid()) {
+    std::shared_ptr<const PathSnapshot> snapshot;
+    if (v.recovery && v.recovery->snapshot->generation==v.saving->generation &&
+        v.recovery->snapshot->spp==v.saving->spp)
+        snapshot=v.recovery->snapshot;
+    if (!snapshot && !v.reading.valid()) {
         if (v.work) return;
         auto &job=*v.saving;
         if (!v.film || v.generation!=job.generation || v.film->submitted_spp()!=job.spp) {
@@ -332,16 +435,18 @@ void advance_export(Viewer &v,bool drain=false) {
         PathFilm *film=v.film.get();
         v.reading=std::async(std::launch::async,[film] { @autoreleasepool { return film->snapshot(); } });
     }
-    if (!drain && v.reading.wait_for(0s)!=std::future_status::ready) return;
-    auto snapshot=v.reading.get();
+    if (!snapshot) {
+        if (!drain && v.reading.wait_for(0s)!=std::future_status::ready) return;
+        snapshot=std::make_shared<PathSnapshot>(v.reading.get());
+    }
     Export job=*v.saving;
-    require(snapshot.generation==job.generation && snapshot.spp==job.spp,"saved Film identity mismatch");
-    auto fields=film_metadata(v.context,job.settings,snapshot,job.exposure);
+    require(snapshot->generation==job.generation && snapshot->spp==job.spp,"saved Film identity mismatch");
+    auto fields=film_metadata(v.context,job.settings,*snapshot,job.exposure);
     fields[@"request"]=@(job.generation);
     fields[@"sample_first"]=@0;
     fields[@"sample_end"]=@(job.spp);
     v.writing=std::async(std::launch::async,[snapshot=std::move(snapshot),job,fields]() {
-        @autoreleasepool { save_snapshot(snapshot,job.path,fields,job.exposure); }
+        @autoreleasepool { save_snapshot(*snapshot,job.output,fields,job.exposure); }
     });
     v.log("save-copied",job.generation,0,job.spp);
     if (drain) advance_export(v,true);
@@ -362,6 +467,7 @@ void poll(Viewer &v, MTKView *view,bool drain=false) {
     if (!drain && v.lifecycle && v.lifecycle->hold_receipts()) return;
     if (work.generation!=v.request || !same_size(*v.film,view.drawableSize) || drain) {
         if (work.trace) ++v.completions;
+        if (work.generation==v.request) v.spp=work.spp; // Retire samples without presenting a stretched drawable.
         if (work.generation!=v.request || !same_size(*v.film,view.drawableSize)) {
             ++v.stale;
             v.log("reject-stale",work.generation,work.first,work.spp);
@@ -381,6 +487,7 @@ void poll(Viewer &v, MTKView *view,bool drain=false) {
         verify_final(v,view,work);
     }
     v.spp=work.spp;
+    if (work.spp) v.recovery.reset();
     v.published=work.generation;
     if (work.trace) ++v.completions;
     v.log(work.trace ? "complete" : "display-complete",work.generation,work.first,work.spp);
@@ -420,19 +527,19 @@ LifecycleState lifecycle_state(const Viewer &v) {
     s.inflight=uint64_t(trace); s.max_inflight=v.maxFlight; s.spp=v.spp;
     s.film_bytes=v.film ? v.film->storage_bytes() : 0; s.max_film_bytes=v.maxBytes;
     s.width=v.film ? v.film->width() : 0; s.height=v.film ? v.film->height() : 0;
+    s.drawable_suspended=!v.drawableIssue.empty();
     s.settings=v.settings; s.exposure=v.exposure; s.paused=v.paused;
     return s;
 }
 
 void export_action(const std::shared_ptr<Viewer> &v) {
     if (v->lifecycle) {
-        request_export(*v,v->lifecycleDir/"lifecycle-save.png");
+        request_export(*v,ExportPlan(v->lifecycleDir/v->lifecycle->save_name()));
         return;
     }
     std::weak_ptr<Viewer> weak=v;
-    choose_save_url(v->window,[weak](NSURL *url) {
-        if (auto owner=weak.lock(); owner && !owner->closing && url)
-            request_export(*owner,std::filesystem::path(url.fileSystemRepresentation));
+    choose_export(v->window,[weak](const ExportPlan& output) {
+        if (auto owner=weak.lock(); owner && !owner->closing) request_export(*owner,output);
     });
 }
 
@@ -620,7 +727,7 @@ int run_progressive_viewer(const std::string& shader,const std::filesystem::path
             bool visible=window.visible && !window.miniaturized &&
                 (!v->submissions || (window.occlusionState & NSWindowOcclusionStateVisible));
             bool needsSamples=!v->paused && v->spp<uint32_t(v->settings.spp);
-            if (visible && (needsSamples || v->displayDirty) && !v->work && !v->reading.valid() &&
+            if (visible && v->size(view.drawableSize) && (needsSamples || v->displayDirty) && !v->work && !v->reading.valid() &&
                 !v->closing && !v->passed && v->failure.empty()) [view draw];
             if (v->lifecycle && !v->closing)
                 v->lifecycle->tick(window,view,v->controls,lifecycle_state(*v));
@@ -649,6 +756,7 @@ int run_progressive_viewer(const std::string& shader,const std::filesystem::path
     }
     service_export(*v,true);
     v->film.reset();
+    v->recovery.reset();
     v->log(v->failure.empty() ? "closed" : "failed",v->request);
     window.delegate=nil;
     [window close];

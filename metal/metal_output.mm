@@ -15,13 +15,13 @@ NSMutableDictionary* film_metadata(const Context& ctx,const RenderSettings& s,co
         @"yaw":@(s.yaw), @"pitch":@(s.pitch), @"zoom":@(s.zoom), @"gallery_roughness":@(s.galleryRoughness),
         @"display_exposure_ev":@(exposure), @"path_samples":@(uint64_t(s.width)*s.height*frame.spp),
         @"nonfinite_count":@(frame.errors[2]), @"readback_wall_ms":@(frame.readback_ms),
-        @"cpu_resolve_ms":@(frame.resolve_cpu_ms), @"accumulation":@"float32-linear-rgb"} mutableCopy];
+        @"cpu_resolve_ms":@(frame.resolve_cpu_ms), @"accumulation":@"float32-linear-rgb", @"summation":@"kahan"} mutableCopy];
 }
 
-void save_snapshot(const PathSnapshot& frame, const std::filesystem::path& name, NSDictionary* fields, double exposure) {
+void save_snapshot(const PathSnapshot& frame, const ExportPlan& output, NSDictionary* fields, double exposure) {
     NSError* error = nil;
     NSData* data = [NSJSONSerialization dataWithJSONObject:fields options:NSJSONWritingSortedKeys error:&error];
     if (!data) throw std::runtime_error(error.localizedDescription.UTF8String ?: "cannot encode Metal metadata");
-    saveFilm(frame.film,name,std::string(static_cast<const char*>(data.bytes),data.length),exposure);
+    saveFilm(frame.film,output,std::string(static_cast<const char*>(data.bytes),data.length),exposure);
 }
 }

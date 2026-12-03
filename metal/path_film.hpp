@@ -18,7 +18,7 @@ struct PathSnapshot {
     std::array<std::uint32_t, 4> errors;
     double readback_ms{}, resolve_cpu_ms{};
     // Populated only by explicit diagnostic readback with keep_raw=true.
-    std::vector<PtF4> raw_sums;
+    std::vector<PtFilmSum> raw_sums;
     std::vector<std::uint32_t> raw_counts;
 };
 
@@ -28,11 +28,14 @@ struct PathSnapshot {
 class PathFilm {
 public:
     static constexpr std::uint32_t max_batch = 16;
+    static constexpr std::size_t bytes_per_pixel = sizeof(PtFilmSum) + sizeof(std::uint32_t);
     PathFilm(const Context&, const Scene&, const RenderSettings&, std::uint64_t generation);
     PathFilm(const PathFilm&) = delete;
     PathFilm& operator=(const PathFilm&) = delete;
 
     void encode_trace(id<MTLCommandBuffer>, std::uint32_t first_sample, std::uint32_t batch);
+    // Called only when viewer encoding fails before the command was committed.
+    void discard_uncommitted_trace(id<MTLCommandBuffer>, std::uint32_t first_sample);
     TraceTiming run_batch(std::uint32_t batch);
     void encode_display(id<MTLRenderCommandEncoder>, double exposure) const;
     // Returned per-command status becomes CPU-readable after command completion.

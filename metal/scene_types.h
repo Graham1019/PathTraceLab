@@ -6,13 +6,20 @@
 using namespace metal;
 using PtF4 = float4;
 using PtU4 = uint4;
+using PtRGB = packed_float3;
 #else
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+struct PtRGB { float x, y, z; };
 struct alignas(16) PtF4 { float x, y, z, w; };
 struct alignas(16) PtU4 { std::uint32_t x, y, z, w; };
 #endif
+
+// A packed RGB pair has a 24-byte array stride in host memory and MSL.
+struct PtFilmSum {
+    PtRGB high, correction;
+};
 
 struct PtPrimitive {
     PtF4 a, b, c; // a.w = sphere radius, xyz hold center or triangle vertices
@@ -46,6 +53,11 @@ struct PtSceneInfo {
 #define PT_RECORD(T, S) static_assert(sizeof(T) == S && alignof(T) == 16 && \
     std::is_standard_layout_v<T> && std::is_trivially_copyable_v<T>)
 #define PT_FIELD(T, F, O) static_assert(offsetof(T, F) == O)
+static_assert(sizeof(PtRGB) == 12 && alignof(PtRGB) == 4);
+static_assert(sizeof(PtFilmSum) == 24 && alignof(PtFilmSum) == 4);
+static_assert(std::is_standard_layout_v<PtFilmSum> && std::is_trivially_copyable_v<PtFilmSum>);
+PT_FIELD(PtRGB,x,0); PT_FIELD(PtRGB,y,4); PT_FIELD(PtRGB,z,8);
+PT_FIELD(PtFilmSum,high,0); PT_FIELD(PtFilmSum,correction,12);
 PT_RECORD(PtF4, 16); PT_RECORD(PtU4, 16);
 PT_FIELD(PtF4,x,0); PT_FIELD(PtF4,y,4); PT_FIELD(PtF4,z,8); PT_FIELD(PtF4,w,12);
 PT_FIELD(PtU4,x,0); PT_FIELD(PtU4,y,4); PT_FIELD(PtU4,z,8); PT_FIELD(PtU4,w,12);

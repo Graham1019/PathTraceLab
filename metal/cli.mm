@@ -75,7 +75,7 @@ int cli(int argc, char** argv) {
     const auto start = Clock::now();
     const auto ms = [](auto a, auto b) { return std::chrono::duration<double,std::milli>(b-a).count(); };
     std::string operation, development_shader, capture_path;
-    bool display_probe = false;
+    bool display_probe = false, overwrite = false;
     pt::CliOptions options;
     uint32_t batch = 4;
     bool render_options = false, timings = false;
@@ -84,13 +84,16 @@ int cli(int argc, char** argv) {
         if (arg == "--help") {
             std::puts("pt_metal_cli [--headless] --scene NAME --width W --height H --spp N --seed N "
                       "--integrator bsdf|nee|mis|albedo|normal|depth --accel brute|equal|sah --max-depth N --output image.png "
-                      "[--batch 1..16] [--timings] [--profile-display 0|1] [--capture NEW.gputrace]\n"
+                      "[--overwrite] [--batch 1..16] [--timings] [--profile-display 0|1] [--capture NEW.gputrace]\n"
                       "Device tests: --probe | --geometry-check | --film-check | --transport-check [--development-shader PATH]");
             return 0;
         }
         if (arg == "--probe" || arg == "--geometry-check" || arg == "--film-check" || arg == "--transport-check") {
             if (!operation.empty()) throw std::invalid_argument("select one Metal operation");
             operation = arg;
+        } else if (arg == "--overwrite") {
+            render_options = true;
+            overwrite = true;
         } else if (arg == "--headless" || arg == "--timings") {
             render_options = true;
             if (arg == "--timings") timings = true;
@@ -116,7 +119,8 @@ int cli(int argc, char** argv) {
     if (operation == "--transport-check") return transport_checks(context);
     if (operation.empty()) {
         auto& settings = options.settings;
-        pt::validateOutput(options.output);
+        pt::ExportPlan output(options.output);
+        if (overwrite) output.authorizeOverwrite();
         pt::Scene scene;
         if (settings.scene == "pattern") {
             settings.spp = 1;
@@ -131,6 +135,7 @@ int cli(int argc, char** argv) {
             print_json(fields);
             return 0;
         }
+        output.requireAuthorized();
         pt::metal::PathFilm film(context, scene, settings, 1);
         NSMutableArray* passes = timings ? [NSMutableArray array] : nil;
         const auto trace_start = Clock::now();
@@ -155,13 +160,14 @@ int cli(int argc, char** argv) {
         if (display_probe) [fields addEntriesFromDictionary:pt::metal::profile_display(context,film,options.exposure)];
         fields[@"upload_ms"] = @(setup.upload_ms);
         fields[@"pipeline_ms"] = @(setup.pipeline_ms);
+        fields[@"film_storage_bytes"] = @(film.storage_bytes());
         fields[@"allocation_ms"] = @(setup.allocation_ms);
         fields[@"clear_wall_ms"] = @(setup.clear_wall_ms);
         fields[@"trace_loop_wall_ms"] = @(ms(trace_start,trace_end));
         fields[@"batch"] = @(batch);
         if (timings) fields[@"passes"] = passes;
         const auto save_start = Clock::now();
-        pt::metal::save_snapshot(frame, options.output, fields, options.exposure);
+        pt::metal::save_snapshot(frame, output, fields, options.exposure);
         fields[@"save_wall_ms"] = @(ms(save_start,Clock::now()));
         fields[@"cli_wall_ms"] = @(ms(start,Clock::now()));
         print_json(fields);
