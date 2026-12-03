@@ -34,18 +34,56 @@ void run(const fs::path& root) {
     pt::Film overflow(2,2);
     overflow.add(1,0,{2*static_cast<double>(std::numeric_limits<float>::max()),0,0});
     bool rejected=false;
-    try { pt::saveFilm(overflow,root/"published.png","{}"); }
+    pt::ExportPlan approved(root/"published.png");
+    approved.authorizeOverwrite();
+    try { pt::saveFilm(overflow,approved,"{}"); }
     catch (const std::overflow_error& e) { rejected=std::string(e.what()).find("1,0")!=std::string::npos; }
     require(rejected && readSet(root,"published")==expectedA,"overflow replaced previous export");
 
     for (int round=0;round<8;++round) {
-        auto left=std::async(std::launch::async,[&]{pt::saveFilm(a,root/"published.png","{\"id\":1}");});
-        auto right=std::async(std::launch::async,[&]{pt::saveFilm(b,root/"published.pfm","{\"id\":2}");});
-        left.get();
-        right.get();
+        pt::ExportPlan plan(root/"published.png");
+        plan.authorizeOverwrite();
+        auto publish=[&](const pt::Film& film,int id) {
+            try { pt::saveFilm(film,plan,"{\"id\":"+std::to_string(id)+"}"); return true; }
+            catch (const std::runtime_error&) { return false; }
+        };
+        auto left=std::async(std::launch::async,publish,std::cref(a),1);
+        auto right=std::async(std::launch::async,publish,std::cref(b),2);
+        const bool wroteLeft=left.get(), wroteRight=right.get();
+        require(wroteLeft!=wroteRight,"both writers used the same overwrite approval");
         const auto final=readSet(root,"published");
         require(final==expectedA || final==expectedB,"mixed generation after competing exports");
     }
+    const auto shot=root/"review.png";
+    const auto sidecar=root/"review.pfm";
+    const auto later=root/"review.json";
+    { std::ofstream(sidecar)<<"original"; }
+    const pt::ExportPlan inspected(shot);
+    require(inspected.conflicts()==std::vector<fs::path>{fs::canonical(sidecar)},"wrong confirmation list");
+    bool submitted=false;
+    auto save=[&](const pt::ExportPlan& plan) { submitted=true; pt::saveFilm(a,plan,"{}"); };
+    inspected.confirmOverwrite(false,save);
+    std::string original;
+    std::ifstream(sidecar)>>original;
+    require(!submitted && original=="original" && !fs::exists(shot) && !fs::exists(later),"cancel changed files");
+    { std::ofstream(later)<<"late"; }
+    rejected=false;
+    try { inspected.confirmOverwrite(true,save); } catch (const std::runtime_error&) { rejected=true; }
+    auto bytes=[](const fs::path& p) {
+        std::ifstream input(p,std::ios::binary); return std::string(std::istreambuf_iterator<char>(input),{});
+    };
+    require(submitted && rejected && bytes(later)=="late" && bytes(sidecar)=="original" && !fs::exists(shot),
+            "late sibling overwritten");
+    fs::remove(later);
+    fs::rename(sidecar,root/"kept.pfm");
+    { std::ofstream(sidecar)<<"new file"; }
+    rejected=false;
+    try { inspected.confirmOverwrite(true,save); } catch (const std::runtime_error&) { rejected=true; }
+    require(rejected && bytes(sidecar)=="new file" && bytes(root/"kept.pfm")=="original" && !fs::exists(shot),
+            "replacement inherited earlier approval");
+    pt::ExportPlan(shot).confirmOverwrite(true,save);
+    require(bytes(sidecar)==expectedA[1] && bytes(root/"kept.pfm")=="original","fresh confirmation failed");
+
     fs::create_directory(root/"blocked.pfm");
     { std::ofstream(root/"blocked.pfm"/"keep.txt")<<"preserve"; }
     rejected=false;

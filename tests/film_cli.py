@@ -49,6 +49,24 @@ with tempfile.TemporaryDirectory() as tmp:
                  ["--scene","bad"],["--max-depth"],["--unknown","test"]]:
         assert subprocess.run([exe,*args],cwd=root,capture_output=True).returncode != 0, args
 
+    # Check every possible existing-file set before either encoding or replacing.
+    from itertools import combinations
+    suffixes=(".png",".pfm",".json")
+    for count in range(1,4):
+        for existing in combinations(suffixes,count):
+            directory=root/("-".join(ext[1:] for ext in existing))
+            directory.mkdir()
+            target=directory/"shot.png"
+            old={target.with_suffix(ext): b"owner\x00"+ext.encode() for ext in existing}
+            for path, content in old.items():
+                path.write_bytes(content)
+            command=[exe,"--scene","pattern","--width","3","--height","2","--output",str(target)]
+            denied=subprocess.run(command,capture_output=True)
+            assert denied.returncode!=0 and all(path.name.encode() in denied.stderr for path in old),existing
+            assert {p:p.read_bytes() for p in directory.iterdir()}==old
+            subprocess.run(command+["--overwrite"],check=True,stdout=subprocess.DEVNULL)
+            assert set(directory.iterdir())=={target.with_suffix(ext) for ext in suffixes}
+            assert all(path.read_bytes()!=content for path,content in old.items())
     # Four independent CLI processes publish the same stem. The winning image
     # can vary, but PNG, PFM and JSON must describe the same generation.
     shared = root / "simultaneous.png"
@@ -57,7 +75,7 @@ with tempfile.TemporaryDirectory() as tmp:
                           "--output", str(shared)], stdout=subprocess.DEVNULL)
         for width, height in ((192,145),(190,147),(201,149),(211,153))
     ]
-    assert all(status == 0 for status in [render.wait() for render in renders])
+    assert [render.wait() for render in renders].count(0) == 1
     info = json.loads(shared.with_suffix(".json").read_text())
     assert (info["width"],info["height"]) == struct.unpack_from(">II",shared.read_bytes(),16)
     assert tuple(map(int,shared.with_suffix(".pfm").read_bytes().split(b"\n",2)[1].split())) == (info["width"],info["height"])
@@ -73,7 +91,7 @@ with tempfile.TemporaryDirectory() as tmp:
         os.chflags(components[1],stat.UF_IMMUTABLE)
         try:
             failed = subprocess.run([exe,"--scene","pattern","--width","44","--height","31",
-                                     "--output",str(shared)],capture_output=True)
+                                     "--output",str(shared),"--overwrite"],capture_output=True)
             assert failed.returncode != 0
         finally:
             os.chflags(components[1],0)

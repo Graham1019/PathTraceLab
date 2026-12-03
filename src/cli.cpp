@@ -19,17 +19,19 @@ template<class T> T integer(std::string_view s,T lo,T hi) {
 void help() {
     std::cout<<"pt_cli [--headless] --scene pattern|cornell|gallery|lab --width W --height H --spp N --seed N\n"
                "       --integrator bsdf|nee|mis|normal|albedo|depth --accel brute|equal|sah --gallery-roughness R --time-ms MS --threads N --max-depth N --output name.png|name.pfm\n"
-               "Writes sibling PNG, linear PFM and JSON files. Use --version for build identity.\n";
+               "Creates sibling PNG, linear PFM and JSON. Use --overwrite to replace inspected existing files. Use --version for build identity.\n";
 }
 }
 int run(int argc,char** argv) try {
     Options options;
     auto& o=options.settings;
+    bool overwrite=false;
     for(int i=1;i<argc;++i) {
         std::string_view key=argv[i];
         if(key=="--help") { help(); return 0; }
         if(key=="--version") { std::cout<<PT_SHA<<" "<<PT_CONFIG<<"\n"; return 0; }
         if(key=="--headless") continue;
+        if(key=="--overwrite") { overwrite=true; continue; }
         if(i+1>=argc) throw std::invalid_argument("missing value for "+std::string(key));
         std::string_view v=argv[++i];
         if(key=="--width") o.width=integer(v,1,16384);
@@ -65,19 +67,21 @@ int run(int argc,char** argv) try {
         else throw std::invalid_argument("unknown option: "+std::string(key));
     }
     pt::Film::checkedSize(o.width,o.height);
-    pt::validateOutput(options.output);
+    pt::ExportPlan output(options.output);
+    if(overwrite) output.authorizeOverwrite();
+    output.requireAuthorized();
     if(o.scene=="pattern") {
         auto film=pt::Film::testPattern(o.width,o.height);
         std::ostringstream info;
         info<<"{\"scene\":\"pattern\",\"spp\":1,\"width\":"<<o.width<<",\"height\":"<<o.height
             <<",\"source_sha\":\""<<PT_SHA<<"\",\"configuration\":\""<<PT_CONFIG<<"\"}";
-        pt::saveFilm(film,options.output,info.str());
+        pt::saveFilm(film,output,info.str());
         std::cout<<info.str()<<'\n';
     } else {
         pt::Renderer renderer;
         auto frame=renderer.wait(renderer.start(o));
         auto info=pt::metadata(o,*frame);
-        pt::saveFilm(frame->film,options.output,info);
+        pt::saveFilm(frame->film,output,info);
         std::cout<<info<<'\n';
     }
     return 0;

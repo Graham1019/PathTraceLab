@@ -13,6 +13,13 @@
 #else
 #include <cerrno>
 #include <fcntl.h>
+#include <sys/stat.h>
+#ifdef __linux__
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#else
+#include <cstdio>
+#endif
 #include <sys/file.h>
 #include <unistd.h>
 #endif
@@ -66,7 +73,71 @@ Bytes Film::display(double exposure) const {
     }
     return rgb;
 }
+// Keep the inspected file open so its object identifier cannot be recycled while a
+// dialog, render or readback is pending. Also catch in-place size/mtime changes.
+struct OutputIdentity {
+#ifdef _WIN32
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    BY_HANDLE_FILE_INFORMATION info{};
+    ~OutputIdentity() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+    bool same(const OutputIdentity& b) const {
+        const auto& a = info;
+        const auto& x = b.info;
+        return a.dwVolumeSerialNumber == x.dwVolumeSerialNumber && a.nFileIndexHigh == x.nFileIndexHigh
+            && a.nFileIndexLow == x.nFileIndexLow && a.nFileSizeHigh == x.nFileSizeHigh
+            && a.nFileSizeLow == x.nFileSizeLow && CompareFileTime(&a.ftLastWriteTime,&x.ftLastWriteTime) == 0;
+    }
+#else
+    int fd = -1;
+    struct stat info{};
+    ~OutputIdentity() { if (fd != -1) ::close(fd); }
+    bool same(const OutputIdentity& b) const {
+#ifdef __APPLE__
+        const auto aTime = info.st_mtimespec, bTime = b.info.st_mtimespec;
+#else
+        const auto aTime = info.st_mtim, bTime = b.info.st_mtim;
+#endif
+        return info.st_dev == b.info.st_dev && info.st_ino == b.info.st_ino && info.st_size == b.info.st_size
+            && aTime.tv_sec == bTime.tv_sec && aTime.tv_nsec == bTime.tv_nsec;
+    }
+#endif
+};
 namespace {
+std::shared_ptr<const OutputIdentity> inspect(const fs::path& path) {
+    const auto status=fs::symlink_status(path);
+    if (status.type()==fs::file_type::not_found) return {};
+    if (!fs::is_regular_file(status)) throw std::invalid_argument("invalid output destination: "+path.string());
+    auto file=std::make_shared<OutputIdentity>();
+#ifdef _WIN32
+    file->handle=CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES, FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+        nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+    if (file->handle==INVALID_HANDLE_VALUE || !GetFileInformationByHandle(file->handle,&file->info))
+        throw std::system_error(GetLastError(),std::system_category(),"inspect output");
+    if (file->info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))
+        throw std::invalid_argument("invalid output destination: "+path.string());
+#else
+    file->fd=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
+    if (file->fd==-1 || ::fstat(file->fd,&file->info)!=0)
+        throw std::system_error(errno,std::generic_category(),"inspect output");
+    if (!S_ISREG(file->info.st_mode)) throw std::invalid_argument("invalid output destination: "+path.string());
+#endif
+    return file;
+}
+
+// Each rename refuses an occupied destination in the filesystem operation itself.
+void moveNew(const fs::path& from,const fs::path& to) {
+#ifdef _WIN32
+    if (!MoveFileExW(from.c_str(),to.c_str(),0))
+        throw fs::filesystem_error("move without replacement",from,to,{int(GetLastError()),std::system_category()});
+#else
+#ifdef __APPLE__
+    const int rc=::renamex_np(from.c_str(),to.c_str(),RENAME_EXCL);
+#else
+    const auto rc=::syscall(SYS_renameat2,AT_FDCWD,from.c_str(),AT_FDCWD,to.c_str(),RENAME_NOREPLACE);
+#endif
+    if (rc!=0) throw fs::filesystem_error("move without replacement",from,to,{errno,std::generic_category()});
+#endif
+}
 void big32(Bytes& b,std::uint32_t x) {
     for(int shift=24;shift>=0;shift-=8) b.push_back(static_cast<unsigned char>(x>>shift));
 }
@@ -121,7 +192,7 @@ auto openOutput(const fs::path& path) {
     stream.open(path,std::ios::binary|std::ios::trunc);
     return stream;
 }
-fs::path sibling(fs::path p,const char* suffix) { return p.replace_extension(suffix); }
+
 
 // Writers finish encoding concurrently. Only the final renames need serialization.
 // Lock an actual directory on POSIX so alternate spellings of a path share a lock.
@@ -167,7 +238,8 @@ public:
 };
 
 struct ExportFile {
-    fs::path destination, staged, backup;
+    fs::path destination, staged, backup, withdrawn;
+    std::shared_ptr<const OutputIdentity> newFile;
     bool backedUp{}, published{};
 };
 
@@ -180,34 +252,42 @@ class StagedExport {
         std::random_device entropy;
         for (int attempt=0; attempt<32; ++attempt) {
             const auto folder=parent/(".pt-export-"+std::to_string(entropy())+"-"+std::to_string(entropy()));
+#ifdef _WIN32
             if (fs::create_directory(folder)) return folder;
+#else
+            if (::mkdir(folder.c_str(),0700)==0) return folder;
+            if (errno!=EEXIST) throw fs::filesystem_error("create private staging directory",folder,{errno,std::generic_category()});
+#endif
         }
         throw std::runtime_error("could not allocate temporary film directory");
     }
 
     bool rollback() {
-        std::error_code error;
         bool ok=true;
         for (auto& file : files_) {
             if (file.published) {
-                if (!fs::is_regular_file(fs::symlink_status(file.destination,error))
-                    || !fs::remove(file.destination,error)) ok=false;
+                // Inspect after withdrawing: a foreign writer may have replaced the
+                // destination since publication. Put its object back without clobbering.
+                try {
+                    moveNew(file.destination,file.withdrawn);
+                    auto removed=inspect(file.withdrawn);
+                    if (removed && file.newFile->same(*removed)) fs::remove(file.withdrawn);
+                    else { moveNew(file.withdrawn,file.destination); ok=false; }
+                } catch (...) { ok=false; }
             }
             if (file.backedUp) {
-                const auto state=fs::symlink_status(file.destination,error);
-                if (state.type()!=fs::file_type::not_found) { ok=false; continue; }
-                fs::rename(file.backup,file.destination,error);
-                if (error) ok=false;
+                try { moveNew(file.backup,file.destination); }
+                catch (...) { ok=false; }
             }
         }
         return ok;
     }
 public:
-    StagedExport(const fs::path& target,const fs::path& parent):directory_(makeDirectory(parent)) {
-        constexpr std::array exts={".png",".pfm",".json"};
-        for (size_t i=0;i<exts.size();++i)
-            files_[i]={sibling(target,exts[i]), directory_/("new"+std::string(exts[i])),
-                       directory_/("old"+std::string(exts[i]))};
+    explicit StagedExport(const ExportPlan& plan):directory_(makeDirectory(plan.paths()[0].parent_path())) {
+        for (size_t i=0;i<files_.size();++i) {
+            const auto ext=plan.paths()[i].extension().string();
+            files_[i]={plan.paths()[i],directory_/("new"+ext),directory_/("old"+ext),directory_/("withdrawn"+ext),{}};
+        }
     }
     StagedExport(const StagedExport&)=delete;
     StagedExport& operator=(const StagedExport&)=delete;
@@ -224,45 +304,77 @@ public:
     const fs::path& pfm() const { return files_[1].staged; }
     const fs::path& json() const { return files_[2].staged; }
 
-    void publish(const fs::path& target,const fs::path& parent) {
-        PublishLock lock(parent);
-        validateOutput(target);
+    void publish(const ExportPlan& plan) {
+        PublishLock lock(plan.paths()[0].parent_path());
+        for (size_t i=0;i<files_.size();++i) plan.checkIdentity(i,files_[i].destination);
+        const auto conflicts=plan.conflicts();
         try {
-            for (auto& file : files_) {
-                if (fs::exists(file.destination)) {
-                    fs::rename(file.destination,file.backup);
+            for (size_t i=0;i<files_.size();++i) {
+                auto& file=files_[i];
+                if (std::find(conflicts.begin(),conflicts.end(),file.destination)!=conflicts.end()) {
+                    moveNew(file.destination,file.backup);
                     file.backedUp=true;
+                    // Close the preflight-to-rename race using the object actually moved.
+                    plan.checkIdentity(i,file.backup);
                 }
-                fs::rename(file.staged,file.destination);
+                file.newFile=inspect(file.staged);
+                moveNew(file.staged,file.destination);
                 file.published=true;
             }
             committed_=true;
         } catch (...) {
             if (!rollback())
-                throw std::runtime_error("failed to restore all previous outputs; recovery files in "+directory_.string());
+                throw std::runtime_error("output changed during recovery; inspect files in "+directory_.string());
             throw;
         }
     }
 };
 }
-void validateOutput(const fs::path& path) {
+
+ExportPlan::ExportPlan(const fs::path& path) {
     if ((path.extension()!=".png"&&path.extension()!=".pfm") || path.stem().empty())
         throw std::invalid_argument("output must name a .png or .pfm file");
-    if(path.has_parent_path()&&!fs::is_directory(path.parent_path()))
-        throw std::invalid_argument("output directory does not exist");
-    for(auto ext:{".png",".pfm",".json"}) {
-        const auto file=sibling(path,ext);
-        const auto status=fs::symlink_status(file);
-        if(status.type()!=fs::file_type::not_found && !fs::is_regular_file(status))
-            throw std::invalid_argument("invalid output destination: "+file.string());
+    const auto parent=fs::canonical(path.has_parent_path()?path.parent_path():fs::path{"."});
+    constexpr std::array exts={".png",".pfm",".json"};
+    for (size_t i=0;i<paths_.size();++i) {
+        paths_[i]=parent/path.filename().replace_extension(exts[i]);
+        existing_[i]=inspect(paths_[i]);
     }
 }
+std::vector<fs::path> ExportPlan::conflicts() const {
+    std::vector<fs::path> result;
+    for (size_t i=0;i<paths_.size();++i) if (existing_[i]) result.push_back(paths_[i]);
+    return result;
+}
+void ExportPlan::requireAuthorized() const {
+    if (authorized_) return;
+    const auto found=conflicts();
+    if (found.empty()) return;
+    std::string message="overwrite approval required";
+    for (const auto& file:found) message+="\n"+file.string();
+    throw std::runtime_error(message);
+}
+void ExportPlan::confirmOverwrite(bool replace,const std::function<void(const ExportPlan&)>& save) const {
+    if (!replace) return;
+    auto approved=*this;
+    approved.authorizeOverwrite();
+    save(approved);
+}
+void validateOutput(const fs::path& path) { (void)ExportPlan{path}; }
+void ExportPlan::checkIdentity(size_t index,const fs::path& current) const {
+    const auto& before=existing_.at(index);
+    auto now=inspect(current);
+    if (bool(before)!=bool(now) || (before && !before->same(*now)))
+        throw std::runtime_error("output changed; review destinations again: "+paths_[index].string());
+}
 void saveFilm(const Film& f,const fs::path& path,const std::string& metadata,double exposure) {
-    validateOutput(path);
+    saveFilm(f,ExportPlan(path),metadata,exposure);
+}
+void saveFilm(const Film& f,const ExportPlan& plan,const std::string& metadata,double exposure) {
+    plan.requireAuthorized();
     static_assert(sizeof(float)==4 && std::numeric_limits<float>::is_iec559);
     const auto png=encodePng(f,exposure);
-    const auto parent=path.has_parent_path() ? path.parent_path() : fs::path{"."};
-    StagedExport staged(path,parent);
+    StagedExport staged(plan);
     auto pfm=openOutput(staged.pfm());
     pfm<<"PF\n"<<f.width()<<" "<<f.height()<<"\n-1.0\n";
     for(int y=f.height()-1;y>=0;--y) for(int x=0;x<f.width();++x) {
@@ -277,6 +389,6 @@ void saveFilm(const Film& f,const fs::path& path,const std::string& metadata,dou
     auto image=openOutput(staged.png());
     image.write(reinterpret_cast<const char*>(png.data()),png.size()); image.close();
     auto info=openOutput(staged.json()); info<<metadata<<'\n'; info.close();
-    staged.publish(path,parent);
+    staged.publish(plan);
 }
 }

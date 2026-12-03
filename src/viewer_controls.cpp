@@ -83,9 +83,9 @@ public:
         restart();
     }
 
-    void save(const fs::path& path) {
+    void save(const ExportPlan& output) {
         if (!displayed || displayed->generation != generation) throw std::runtime_error("waiting for a current sample");
-        saveFilm(displayed->film, path, metadata(settings, *displayed, exposure), exposure);
+        saveFilm(displayed->film, output, metadata(settings, *displayed, exposure), exposure);
     }
 
     // Input, presentation and GL resource ownership stay on the main thread.
@@ -223,16 +223,45 @@ private:
         ImGui::TextUnformatted("Output path");
         ImGui::InputText("##savepath", outputPath_, sizeof(outputPath_));
         ImGui::BeginDisabled(!displayed);
-        if (ImGui::Button("Save PNG + PFM")) {
+        if (ImGui::Button("Save PNG + PFM + JSON")) {
             try {
                 const std::string bytes(outputPath_);
-                save(fs::path(std::u8string(bytes.begin(), bytes.end())));
-                savedMessage_ = "Saved image and metadata.";
+                ExportPlan plan(fs::path(std::u8string(bytes.begin(), bytes.end())));
+                if (plan.conflicts().empty()) {
+                    save(plan);
+                    savedMessage_ = "Saved image and metadata.";
+                } else {
+                    pendingSave_ = std::move(plan);
+                    ImGui::OpenPopup("Replace existing files?");
+                }
             } catch (const std::exception& error) {
                 savedMessage_ = error.what();
             }
         }
         ImGui::EndDisabled();
+        if (ImGui::BeginPopupModal("Replace existing files?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextUnformatted("Saving will replace these files:");
+            for (const auto& file : pendingSave_->conflicts()) {
+                const auto bytes=file.u8string();
+                ImGui::TextUnformatted(reinterpret_cast<const char*>(bytes.c_str()));
+            }
+            const bool cancel=ImGui::Button("Cancel");
+            ImGui::SetItemDefaultFocus();
+            ImGui::SameLine();
+            const bool replace=ImGui::Button("Replace listed files");
+            if (cancel || replace) {
+                savedMessage_="Save canceled.";
+                try {
+                    pendingSave_->confirmOverwrite(replace && !cancel,[this](const ExportPlan& plan) {
+                        save(plan);
+                        savedMessage_="Saved image and metadata.";
+                    });
+                } catch (const std::exception& error) { savedMessage_=error.what(); }
+                pendingSave_.reset();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
         if (!savedMessage_.empty()) ImGui::TextWrapped("%s", savedMessage_.c_str());
         ImGui::PopItemWidth();
         ImGui::End();
@@ -277,6 +306,7 @@ private:
     float uploadedExposure_{};
     Clock::time_point nextUpload_{};
     std::string savedMessage_;
+    std::optional<ExportPlan> pendingSave_;
     char outputPath_[512]{"pathtrace.png"};
     std::optional<fs::path> captureNext_;
 };
@@ -378,7 +408,7 @@ void verifyInteraction(Window& window, Preview& preview, const fs::path& directo
         throw std::runtime_error("window restore discarded the fixed-size film");
 
     waitUntil(preview, "gallery samples", [&] { return preview.visibleSpp() >= 8; }, 30);
-    preview.save(directory / "viewer-save.png");
+    preview.save(ExportPlan(directory / "viewer-save.png"));
     preview.capture(directory / "gallery-framebuffer.ppm");
     preview.frame();
     auto filmSeconds = preview.displayed->seconds;
