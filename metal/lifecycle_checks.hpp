@@ -23,6 +23,7 @@ public:
     ~LifecycleChecks();
     bool hold_receipts() const;
     bool take_allocation_failure();
+    bool simulate_completion_oom(std::uint64_t generation);
     const char* save_name() const;
     void tick(NSWindow*, MTKView*, NSPanel*, const LifecycleState&);
     void finish(const LifecycleState& after_drain);

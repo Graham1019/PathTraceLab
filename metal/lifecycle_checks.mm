@@ -204,18 +204,21 @@ NSDictionary* verify_saved(const fs::path& dir, const State& ticket, const std::
 struct LifecycleChecks::Impl {
     enum class Step { Warm, Holding, Latest, Roughness, Pausing, Paused, Resumed, Minimizing,
                       Hidden, Restored, Resized, Saving, SetOversize, Oversized, SavingRetained,
-                      RestoreSameFilm, AllocationFailed, SavingRecovery, RestoreNewFilm, ReadyToClose, Closing };
+                      RestoreSameFilm, ReturnToPriorSize, AwaitCoalescedRequest, AllocationFailed,
+                      SavingRecovery, RestoreNewFilm, CompletionFailure, SavingAfterCompletionFailure,
+                      RecoveredAfterCompletionFailure, ReadyToClose, Closing };
     Step step = Step::Warm;
     fs::path dir;
     Clock::time_point start = Clock::now(), since = start;
     State first{}, baseline{}, ticket{};
-    std::uint64_t latest_request{}, max_pixels{};
+    std::uint64_t latest_request{}, max_pixels{}, simulate_oom_after_generation{};
     bool hold = false, fail_allocation = false;
     const char* save_name = "lifecycle-save.png";
     NSMutableArray* events = [NSMutableArray new];
     NSDictionary* saved = nil;
     NSDictionary* retained_save = nil;
     NSDictionary* allocation_recovery_save = nil;
+    NSDictionary* completion_recovery_save = nil;
     NSDictionary* wheel_event = nil;
     NSMutableArray* mouse_events = [NSMutableArray new];
     std::string failure;
@@ -238,6 +241,7 @@ struct LifecycleChecks::Impl {
             @"passed":@(passed), @"error":ns(failure), @"events":events, @"saved":saved ?: @{},
             @"programmatic_oversize_pixels":@[@5120,@3456], @"oversize_saved":retained_save ?: @{},
             @"injected_allocation_failure_saved":allocation_recovery_save ?: @{},
+            @"simulated_command_completion_oom_saved":completion_recovery_save ?: @{},
             @"wheel_event":wheel_event ?: @{}, @"mouse_events":mouse_events,
             @"max_inflight":@(s.max_inflight), @"max_live_films":@(s.max_live_films),
             @"max_film_bytes":@(s.max_film_bytes), @"max_observed_pixels":@(max_pixels),
@@ -397,8 +401,25 @@ struct LifecycleChecks::Impl {
                   "returning to previous size discarded the retained accumulation");
             event(@"same_size_resumed_without_generation_reset",s);
             ticket=s;
-            fail_allocation=true;
+            // Hold the old GPU receipt while two legal native drawable sizes arrive.
+            hold=true;
             view.drawableSize=CGSizeMake(s.width+8,s.height+2);
+            step=Step::ReturnToPriorSize;
+            return;
+        case Step::ReturnToPriorSize:
+            if (!s.inflight_gpu_completed) return;
+            check(s.request>ticket.request && s.settings.width==ticket.width+8 && s.film_generation==ticket.film_generation,
+                  "intermediate drawable failed to reach the request while old receipt was held");
+            view.drawableSize=CGSizeMake(ticket.width,ticket.height);
+            step=Step::AwaitCoalescedRequest;
+            return;
+        case Step::AwaitCoalescedRequest:
+            check(s.request>=ticket.request+2 && s.settings.width==ticket.width && s.settings.height==ticket.height &&
+                  s.film_allocations==ticket.film_allocations && s.inflight_gpu_completed,
+                  "coalesced drawable did not return to the original size before allocation");
+            event(@"coalesced_A_to_B_to_A_before_old_receipt_retired",s);
+            fail_allocation=true;
+            hold=false;
             step=Step::AllocationFailed;
             return;
         case Step::AllocationFailed:
@@ -423,6 +444,33 @@ struct LifecycleChecks::Impl {
                   s.width==ticket.width+4 && s.height==ticket.height+10,
                   "valid replacement after allocation failure lost its native dimensions or generation");
             event(@"valid_new_aspect_ratio_published_after_allocation_failure",s);
+            ticket=s;
+            simulate_oom_after_generation=s.request;
+            view.drawableSize=CGSizeMake(ticket.width+6,ticket.height+2);
+            step=Step::CompletionFailure;
+            return;
+        case Step::CompletionFailure:
+            if (!s.drawable_suspended) return;
+            check(!simulate_oom_after_generation && !s.live_films && !s.inflight &&
+                  s.film_allocations==ticket.film_allocations+1 && s.submissions==ticket.submissions+1 &&
+                  s.published_generation==ticket.request && s.submissions==s.completions,
+                  "failed first command was published or private Film survived completion OOM");
+            event(@"simulated_completion_oom_after_first_resize_submission",s);
+            save_name="completion-recovery.png";
+            click(panel,@"pt.save");
+            step=Step::SavingAfterCompletionFailure;
+            return;
+        case Step::SavingAfterCompletionFailure:
+            if (!fs::is_regular_file(dir/"completion-recovery.json")) return;
+            completion_recovery_save=verify_saved(dir,ticket,"completion-recovery");
+            view.drawableSize=CGSizeMake(ticket.width+2,ticket.height+4);
+            step=Step::RecoveredAfterCompletionFailure;
+            return;
+        case Step::RecoveredAfterCompletionFailure:
+            if (!active || !published) return;
+            check(s.width==ticket.width+2 && s.height==ticket.height+4 && s.request>ticket.request &&
+                  s.film_allocations==ticket.film_allocations+2,"valid size did not restore sampling after completion OOM");
+            event(@"resumed_after_simulated_completion_oom",s);
             step=Step::ReadyToClose;
             return;
         case Step::ReadyToClose:
@@ -446,6 +494,11 @@ bool LifecycleChecks::take_allocation_failure() {
     bool fail=impl_->fail_allocation;
     impl_->fail_allocation=false;
     return fail;
+}
+bool LifecycleChecks::simulate_completion_oom(std::uint64_t generation) {
+    if (!impl_->simulate_oom_after_generation || generation<=impl_->simulate_oom_after_generation) return false;
+    impl_->simulate_oom_after_generation=0;
+    return true;
 }
 void LifecycleChecks::tick(NSWindow* window, MTKView* view, NSPanel* panel, const State& s) {
     try { impl_->tick(window,view,panel,s); }

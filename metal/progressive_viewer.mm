@@ -74,7 +74,7 @@ struct Viewer {
     std::optional<RecoveryFrame> recovery;
     std::optional<CGSize> allocationFailedAt;
     std::string drawableIssue;
-    bool waitingForDrawable=false;
+    bool waitingForDrawable=false, sizeChangePending=false;
     std::unique_ptr<Work> work;
     std::unique_ptr<LifecycleChecks> lifecycle;
     std::filesystem::path lifecycleDir;
@@ -184,6 +184,7 @@ struct Viewer {
         }
         const int w=static_cast<int>(size.width), h=static_cast<int>(size.height);
         if (w!=settings.width || h!=settings.height) {
+            sizeChangePending=true;
             settings.width=w; settings.height=h;
             invalidate("drawable-size");
         }
@@ -265,7 +266,7 @@ void submit(Viewer &v, MTKView *view) {
         // No work or readback owns this Film. Preserve completed pixels across
         // a resize without ever holding two generations of private GPU buffers.
         try {
-            if (v.film && v.film->submitted_spp() && !same_size(*v.film,view.drawableSize)) {
+            if (v.film && v.film->submitted_spp() && v.sizeChangePending) {
                 v.recovery=Viewer::RecoveryFrame{v.filmSettings,std::make_shared<PathSnapshot>(v.film->snapshot())};
             }
             v.film.reset();
@@ -277,6 +278,7 @@ void submit(Viewer &v, MTKView *view) {
             v.allocation_failed(view.drawableSize,error);
             return;
         }
+        v.sizeChangePending=false;
         v.filmSettings=v.settings;
         v.generation=v.request;
         ++v.allocations;
@@ -422,7 +424,7 @@ void advance_export(Viewer &v,bool drain=false) {
         if (v.work) return;
         auto &job=*v.saving;
         if (!v.film || v.generation!=job.generation || v.film->submitted_spp()!=job.spp) {
-            if (v.request!=job.generation || v.paused || drain) {
+            if (v.request!=job.generation || !v.drawableIssue.empty() || v.paused || drain) {
                 v.message=v.paused ? "No samples to save. Resume sampling first." :
                                      "Save canceled before requested sample boundary";
                 v.log("save-canceled",job.generation,0,job.spp);
@@ -455,9 +457,29 @@ void advance_export(Viewer &v,bool drain=false) {
 void poll(Viewer &v, MTKView *view,bool drain=false) {
     if (!v.work) return;
     Work &work=*v.work;
-    if (work.command.status==MTLCommandBufferStatusError)
-        throw std::runtime_error(work.command.error.localizedDescription.UTF8String ?: "Metal command error");
-    if (work.command.status!=MTLCommandBufferStatusCompleted) return;
+    const auto status=work.command.status;
+    if (status!=MTLCommandBufferStatusCompleted && status!=MTLCommandBufferStatusError) return;
+    NSError *error=work.command.error;
+    if (status==MTLCommandBufferStatusCompleted && v.lifecycle && v.lifecycle->simulate_completion_oom(work.generation)) {
+        // The test substitutes the result of a real, retired command. Its GPU writes
+        // are deliberately never published or read, as with an actual failed command.
+        error=[NSError errorWithDomain:MTLCommandBufferErrorDomain code:MTLCommandBufferErrorOutOfMemory userInfo:nil];
+    }
+    if (status==MTLCommandBufferStatusError || error) {
+        if ([error.domain isEqualToString:MTLCommandBufferErrorDomain] && error.code==MTLCommandBufferErrorOutOfMemory) {
+            const CGSize failedSize=CGSizeMake(v.film->width(),v.film->height());
+            if (work.trace) ++v.completions;
+            v.log("completion-out-of-memory",work.generation,work.first,work.spp);
+            v.work.reset();
+            v.film.reset(); // A failed command may have partially written its generation.
+            v.spp=0;
+            v.allocation_failed(failedSize,std::runtime_error(v.recovery ? "GPU out of memory. Prior snapshot available." :
+                                                                        "GPU out of memory. No recoverable samples."));
+            return;
+        }
+        v.work.reset();
+        throw std::runtime_error(error.localizedDescription.UTF8String ?: "Metal command error");
+    }
     require(work.status.length>=16 && work.status.contents,"no completed diagnostics");
     const uint32_t *errors=static_cast<const uint32_t *>(work.status.contents);
     std::copy_n(errors,v.errors.size(),v.errors.begin());

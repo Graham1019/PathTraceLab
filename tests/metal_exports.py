@@ -77,7 +77,10 @@ def main():
         sidecar.write_bytes(b"existing JSON owner bytes\x00")
         cmd[cmd.index("--output")+1]=str(isolated)
         denied=subprocess.run(cmd,cwd=root,capture_output=True)
-        check(denied.returncode!=0 and sidecar.name.encode() in denied.stderr,"Metal CLI overwrite policy")
+        diagnostic=json.loads(denied.stdout)
+        check(denied.returncode==1 and diagnostic.get("ok") is False and
+              diagnostic["error"].splitlines()==["overwrite approval required",str(sidecar.resolve())],
+              f"Metal CLI overwrite response: {diagnostic}")
         check(sidecar.read_bytes()==b"existing JSON owner bytes\x00" and not isolated.exists()
               and not isolated.with_suffix(".pfm").exists(),"refusing overwrite modified files")
         subprocess.run(cmd+["--overwrite"],cwd=root,check=True,stdout=subprocess.DEVNULL)
