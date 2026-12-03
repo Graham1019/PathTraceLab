@@ -244,6 +244,19 @@ private:
             for (const auto& file : pendingSave_->conflicts()) {
                 const auto bytes=file.u8string();
                 ImGui::TextUnformatted(reinterpret_cast<const char*>(bytes.c_str()));
+                // The bundled font has limited glyph coverage. Keep non-ASCII
+                // names distinguishable even when their glyphs look identical.
+                const auto chars=file.generic_u32string();
+                if (std::any_of(chars.begin(),chars.end(),[](char32_t c) { return c<32 || c>126; })) {
+                    std::ostringstream escaped;
+                    escaped<<std::hex;
+                    for (char32_t c : chars) {
+                        if (c<32 || c>126) escaped<<"\\u{"<<static_cast<unsigned>(c)<<"}";
+                        else if (c==U'\\') escaped<<"\\\\";
+                        else escaped<<static_cast<char>(c);
+                    }
+                    ImGui::TextWrapped("Unicode path: %s",escaped.str().c_str());
+                }
             }
             const bool cancel=ImGui::Button("Cancel");
             ImGui::SetItemDefaultFocus();
