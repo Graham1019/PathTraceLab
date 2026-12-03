@@ -104,5 +104,5 @@ int main() {
     require(fs::create_directory(root),"temporary folder collision");
     try { run(root); } catch (...) { fs::remove_all(root); throw; }
     fs::remove_all(root);
-    std::cout<<"prior output preserved on overflow, concurrent exports coherent, invalid targets preserved\n";
+    std::cout<<"cancel, late conflict, stale approval, overflow, concurrent writers and invalid targets passed\n";
 }

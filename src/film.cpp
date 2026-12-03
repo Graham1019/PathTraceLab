@@ -103,10 +103,14 @@ struct OutputIdentity {
 #endif
 };
 namespace {
+std::string pathText(const fs::path& path) {
+    const auto text=path.u8string();
+    return {text.begin(),text.end()};
+}
 std::shared_ptr<const OutputIdentity> inspect(const fs::path& path) {
     const auto status=fs::symlink_status(path);
     if (status.type()==fs::file_type::not_found) return {};
-    if (!fs::is_regular_file(status)) throw std::invalid_argument("invalid output destination: "+path.string());
+    if (!fs::is_regular_file(status)) throw std::invalid_argument("invalid output destination: "+pathText(path));
     auto file=std::make_shared<OutputIdentity>();
 #ifdef _WIN32
     file->handle=CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES, FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
@@ -114,12 +118,12 @@ std::shared_ptr<const OutputIdentity> inspect(const fs::path& path) {
     if (file->handle==INVALID_HANDLE_VALUE || !GetFileInformationByHandle(file->handle,&file->info))
         throw std::system_error(GetLastError(),std::system_category(),"inspect output");
     if (file->info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))
-        throw std::invalid_argument("invalid output destination: "+path.string());
+        throw std::invalid_argument("invalid output destination: "+pathText(path));
 #else
     file->fd=::open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
     if (file->fd==-1 || ::fstat(file->fd,&file->info)!=0)
         throw std::system_error(errno,std::generic_category(),"inspect output");
-    if (!S_ISREG(file->info.st_mode)) throw std::invalid_argument("invalid output destination: "+path.string());
+    if (!S_ISREG(file->info.st_mode)) throw std::invalid_argument("invalid output destination: "+pathText(path));
 #endif
     return file;
 }
@@ -192,7 +196,6 @@ auto openOutput(const fs::path& path) {
     stream.open(path,std::ios::binary|std::ios::trunc);
     return stream;
 }
-
 
 // Writers finish encoding concurrently. Only the final renames need serialization.
 // Lock an actual directory on POSIX so alternate spellings of a path share a lock.
@@ -270,9 +273,18 @@ class StagedExport {
                 // destination since publication. Put its object back without clobbering.
                 try {
                     moveNew(file.destination,file.withdrawn);
-                    auto removed=inspect(file.withdrawn);
-                    if (removed && file.newFile->same(*removed)) fs::remove(file.withdrawn);
-                    else { moveNew(file.withdrawn,file.destination); ok=false; }
+                    bool ours=false;
+                    try {
+                        const auto removed=inspect(file.withdrawn);
+                        ours=removed && file.newFile->same(*removed);
+                    } catch (...) { /* A symlink or another kind of replacement belongs to its writer. */ }
+                    if (ours) {
+                        file.newFile.reset();
+                        fs::remove(file.withdrawn);
+                    } else {
+                        moveNew(file.withdrawn,file.destination);
+                        ok=false;
+                    }
                 } catch (...) { ok=false; }
             }
             if (file.backedUp) {
@@ -324,7 +336,7 @@ public:
             committed_=true;
         } catch (...) {
             if (!rollback())
-                throw std::runtime_error("output changed during recovery; inspect files in "+directory_.string());
+                throw std::runtime_error("output changed during recovery; inspect files in "+pathText(directory_));
             throw;
         }
     }
@@ -351,7 +363,7 @@ void ExportPlan::requireAuthorized() const {
     const auto found=conflicts();
     if (found.empty()) return;
     std::string message="overwrite approval required";
-    for (const auto& file:found) message+="\n"+file.string();
+    for (const auto& file:found) message+="\n"+pathText(file);
     throw std::runtime_error(message);
 }
 void ExportPlan::confirmOverwrite(bool replace,const std::function<void(const ExportPlan&)>& save) const {
@@ -365,7 +377,7 @@ void ExportPlan::checkIdentity(size_t index,const fs::path& current) const {
     const auto& before=existing_.at(index);
     auto now=inspect(current);
     if (bool(before)!=bool(now) || (before && !before->same(*now)))
-        throw std::runtime_error("output changed; review destinations again: "+paths_[index].string());
+        throw std::runtime_error("output changed; review destinations again: "+pathText(paths_[index]));
 }
 void saveFilm(const Film& f,const fs::path& path,const std::string& metadata,double exposure) {
     saveFilm(f,ExportPlan(path),metadata,exposure);
