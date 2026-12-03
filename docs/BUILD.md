@@ -8,6 +8,10 @@
 ./bin/pt_cli --headless --scene cornell --width 240 --height 240 --spp 64 --threads 4 --output cornell.png
 ```
 
+CPU CLI 默认只创建新文件。在上例中，若 cornell.png、cornell.pfm、cornell.json 任意一个已经存在，命令会列出冲突并退出。加 `--overwrite` 可授权替换命令开始时检查到的普通文件。窗口会列出需要替换的完整路径供确认。取消会保留原文件。若确认后有新的同名文件、已列文件被替换或大小、修改时间改变，请重新检查后再保存。
+
+导出器先在目标目录的独立暂存目录完成编码，然后逐文件以禁止覆盖的移动操作发布。已授权的旧文件先移到暂存区，校验实际移动的文件身份后才发布新文件。多个文件间的可见性和断电恢复不具备事务保证。写入失败会尝试恢复旧文件，若并发修改阻止恢复，错误会给出保留备份的位置。
+
 从源码构建的最短流程如下。Linux、macOS 的 CLI 位于 build/release/pt_cli，Visual Studio 多配置生成器位于 build/release/Release/pt_cli.exe。
 
 ```sh
