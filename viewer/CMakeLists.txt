@@ -1,0 +1,5 @@
+find_package(OpenGL REQUIRED)
+add_executable(pt_viewer ../src/viewer.cpp ../src/viewer_controls.cpp)
+target_link_libraries(pt_viewer PRIVATE pt_core imgui glfw OpenGL::GL)
+target_compile_definitions(pt_viewer PRIVATE GLFW_INCLUDE_NONE GL_SILENCE_DEPRECATION NOMINMAX)
+install(TARGETS pt_viewer RUNTIME DESTINATION bin)

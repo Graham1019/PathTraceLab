@@ -1,0 +1,10 @@
+{
+  "version": 5,
+  "configurePresets": [
+    {"name":"debug","binaryDir":"${sourceDir}/build/debug","cacheVariables":{"CMAKE_BUILD_TYPE":"Debug","PT_VIEWER":"OFF"}},
+    {"name":"release","binaryDir":"${sourceDir}/build/release","cacheVariables":{"CMAKE_BUILD_TYPE":"Release","PT_VIEWER":"OFF"}},
+    {"name":"desktop","inherits":"release","binaryDir":"${sourceDir}/build/desktop","cacheVariables":{"PT_VIEWER":"ON"}}
+  ],
+  "buildPresets":[{"name":"debug","configurePreset":"debug","configuration":"Debug"},{"name":"release","configurePreset":"release","configuration":"Release"},{"name":"desktop","configurePreset":"desktop","configuration":"Release"}],
+  "testPresets":[{"name":"debug","configurePreset":"debug","configuration":"Debug","output":{"outputOnFailure":true}},{"name":"release","configurePreset":"release","configuration":"Release","output":{"outputOnFailure":true}}]
+}

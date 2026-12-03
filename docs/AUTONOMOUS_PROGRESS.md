@@ -1,0 +1,49 @@
+# 自主开发记录
+
+除另注，各阶段为同一个功能分支的普通提交，每个检查点用 git log --oneline 查看。用户验收均 Pending，合并由用户决定。
+
+## PT0
+
+空仓库 main 引导，核对 PRIVATE 与默认分支 main。Apple arm64，Apple Clang 21，CMake 4.4.3。cmake --preset debug、cmake --build --preset debug、ctest --preset debug 通过。独立 Python 读取 273×97 PFM 与 PNG 全部通道，覆盖 DEFLATE 块边界。启用桌面依赖的 Release 构建通过。共享 flock 下运行 python3 scripts/validate_viewer.py build/desktop/viewer/pt_viewer artifacts/pt0-window，960×640 逻辑窗口对应 1920×1280 GL 4.1 framebuffer，391 个测试图像素 RGB 全等。证据见 evidence/pt0-window.json。恢复时重跑上述预设和锁内窗口测试，再进入几何阶段。
+
+## PT1
+
+Debug 三项 CTest 通过。首次 Lambert 常量环境测试发现斜向次级射线在水平面出现假命中，修正三角形平面 t 计算后重跑通过。Release CLI 用 --scene cornell --width 48 --height 48 --spp 64 --seed 7 --max-depth 5 --output artifacts/pt1/cornell.png 生成 BSDF-only 图。8192 样本白地板探针左侧间接 RGB (0.1061,0.0408,0.0276)，右侧 (0.0439,0.0847,0.0378)。恢复时运行 ctest --preset debug -R 'geometry|lambert'。
+
+## PT2
+
+Debug 四项 CTest 通过。build/debug/test_geometry_bvh 用 6000 条固定射线分别比较 closest/any，2123 条射线命中，brute/equal/SAH 图元测试数 2161765/67321/51832；详细边界与栈证明见 geometry-validation.md。恢复时用 ctest --preset debug -R geometry_bvh 重跑，CLI 可用 --accel brute|equal|sah。
+
+## PT3
+
+Debug 五项 CTest 通过。独立面积积分 2.18605，四 seed 的 BSDF/NEE/MIS 均值 2.18829/2.19200/2.18768。三个错误实现分别触发均值断言，命令与数值见 transport-estimators.md。恢复时先运行 ctest --preset debug -R transport，再运行 python3 tests/transport_mutations.py。
+
+## PT4
+
+Debug 六项 CTest 通过。Release 生成 72×54、12 spp 的 gallery（artifacts/pt4/gallery.png）。build/release/test_transport_bsdf 验证双向 Fresnel、临界角、球体两界面和 delta 后命中灯。粗糙度 0.55 的红通道能量采样 0.72725、独立积分 0.72649。三组完整参数、材料近似与场景说明见 transport-materials.md。恢复时用 ctest --preset debug -R transport_bsdf 检查材质。
+
+## PT5
+
+Debug 七项 CTest 通过；build/tsan 中单独的 parallel 测试通过。tests/parallel.cpp 对比逐样本串行枚举、一线程与五线程逆序 tile 的所有 double 像素和计数，阻塞旧 pass 在新 generation 开始后发布，再阻塞新 pass 独立观察空的发布槽。增加非有限主光线/材质参数定位与 GGX 掠射数值用例。
+
+真实窗口回归首轮失败，记录鼠标落点后确认 ImGui 在下一帧消费滚轮事件。补足事件帧后，图像内的拖动/滚轮、侧栏捕获、暂停、继续、曝光、切场景/Film 尺寸、窗口 resize/最小化/恢复与渲染中退出全部通过。命令同 PT0，证据目录为 artifacts/pt5-window；结果见 evidence/pt5-window.json。恢复时先复跑 parallel，再持共享锁重跑 viewer 回归。
+
+## PT6 源码冻结
+
+核对材质更改路径时加入展台铜球粗糙度控制与世代重置回归，参数写入 JSON 可从 CLI 复现。冻结收敛实验脚本、包格式、两个桌面原生构建任务及 Unicode 路径的三场景 smoke。输出改为同目录暂存后串行发布，PFM 溢出与不可变文件的重命名失败均验证保留旧组。构建用本阶段源码提交 SHA 标识，最终仅补充证据与交付文档。恢复时先检查本源码提交的五个 CI 作业，再用 scripts/package.py verify 核对 ZIP。
+
+## 交付与恢复
+
+源码与运行包固定为 d214332423afad2fcedd60cb4da252de940d7619。本节所在提交仅补充文档、参数记录和实际图像。后续文档 HEAD 的 CI 可重新构建并内嵌自己的 SHA；上列包和性能数据始终对应 d2143324。构建制品位于忽略目录和 private Actions，不纳入 Git。
+
+| 阶段 | 分支源码检查点 | 自动验证 | 用户验收 | 合并 |
+|---|---|---|---|---|
+| PT0 | ef198f1 已推送 | 通过，含 Mac 真实像素 | Pending | 待用户决定 |
+| PT1 | 0aebe68 已推送 | 通过，含间接光探针 | Pending | 待用户决定 |
+| PT2 | 0708238 已推送 | 通过，含解析与射线对照 | Pending | 待用户决定 |
+| PT3 | 1930fa5 已推送 | 通过，含参考均值与三个负例 | Pending | 待用户决定 |
+| PT4 | 5a6c717 已推送 | 通过，含界面与能量积分 | Pending | 待用户决定 |
+| PT5 | be6f773 已推送 | 通过，含 TSan 与窗口交互 | Pending | 待用户决定 |
+| PT6 | d214332 已推送 | 40 次实验、5 个 CI 作业、两个原生包和 Mac 真实窗口通过 | Pending | 待用户决定 |
+
+启动与验收的第一步是解压 VALIDATION 中的对应包，运行 bin/pt_viewer 并打开 USER_ACCEPTANCE。恢复开发则先检出源码冻结点，执行 release 预设和 ctest --preset release，再比对 docs/evidence/ 中的结果。累计 [Draft PR #1](https://github.com/Graham1019/PathTraceLab/pull/1) 指向 main。
